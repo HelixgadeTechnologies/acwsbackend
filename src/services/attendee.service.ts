@@ -159,6 +159,19 @@ export const finalizeAttendeeRegistration = async (
   const qrCode = await generateQRCodeDataUrl(publicPassUrl);
   const pricing = getAttendeeTicketPricing(rawData.ticketType);
 
+  const clientDev = rawData.deviceInfo || {};
+  const serverDev = pending.deviceInfo || rawData.registrationDevice || {};
+  const mergedDev = {
+    ...clientDev,
+    ...serverDev,
+    ip: serverDev.ip || clientDev.ip || '',
+    userAgent: serverDev.userAgent || clientDev.userAgent || '',
+    os: serverDev.os || clientDev.os || 'Unknown OS',
+    browser: serverDev.browser || clientDev.browser || 'Unknown Browser',
+    deviceType: serverDev.deviceType || clientDev.deviceType || 'unknown',
+    capturedAt: serverDev.capturedAt || clientDev.capturedAt || new Date(),
+  };
+
   attendee = await Attendee.create({
     ...rawData,
     refCode,
@@ -171,7 +184,8 @@ export const finalizeAttendeeRegistration = async (
     paidAt: new Date(),
     publicPassUrl,
     qrCode,
-    registrationDevice: pending.deviceInfo || rawData.registrationDevice || null,
+    registrationDevice: mergedDev,
+    deviceInfo: mergedDev,
     registeredAt: new Date(),
   });
 
@@ -556,10 +570,21 @@ export const getAdminAttendees = async (
     Attendee.countDocuments(filter),
   ]);
 
+  const formattedAttendees = attendees.map((a) => {
+    const obj: any = a.toObject();
+    if (!obj.deviceInfo && obj.registrationDevice) {
+      obj.deviceInfo = obj.registrationDevice;
+    }
+    if (!obj.registrationDevice && obj.deviceInfo) {
+      obj.registrationDevice = obj.deviceInfo;
+    }
+    return obj;
+  });
+
   const totalPages = Math.ceil(total / limit) || 1;
 
   return {
-    attendees,
+    attendees: formattedAttendees as any,
     total,
     page,
     totalPages,

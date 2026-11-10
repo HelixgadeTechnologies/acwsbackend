@@ -171,6 +171,10 @@ const attendeeSchema = new Schema<IAttendee>(
       type: deviceInfoSchema,
       default: null,
     },
+    deviceInfo: {
+      type: Schema.Types.Mixed,
+      default: null,
+    },
     checkInDevice: {
       type: deviceInfoSchema,
       default: null,

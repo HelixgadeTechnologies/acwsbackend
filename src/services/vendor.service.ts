@@ -142,6 +142,19 @@ export const finalizeVendorRegistration = async (
   const qrCode = await generateQRCodeDataUrl(publicProfileUrl);
   const pricing = getVendorTierPricing(rawData.paymentTier);
 
+  const clientDev = rawData.deviceInfo || {};
+  const serverDev = pending.deviceInfo || rawData.registrationDevice || {};
+  const mergedDev = {
+    ...clientDev,
+    ...serverDev,
+    ip: serverDev.ip || clientDev.ip || '',
+    userAgent: serverDev.userAgent || clientDev.userAgent || '',
+    os: serverDev.os || clientDev.os || 'Unknown OS',
+    browser: serverDev.browser || clientDev.browser || 'Unknown Browser',
+    deviceType: serverDev.deviceType || clientDev.deviceType || 'unknown',
+    capturedAt: serverDev.capturedAt || clientDev.capturedAt || new Date(),
+  };
+
   vendor = await Vendor.create({
     ...rawData,
     refCode,
@@ -153,7 +166,8 @@ export const finalizeVendorRegistration = async (
     stripeSessionId: sessionId,
     stripePaymentIntentId: paymentIntentId || null,
     paidAt: new Date(),
-    registrationDevice: pending.deviceInfo || rawData.registrationDevice || null,
+    registrationDevice: mergedDev,
+    deviceInfo: mergedDev,
   });
 
   // Clean up pending staging record
@@ -505,10 +519,21 @@ export const getAdminVendors = async (
     Vendor.countDocuments(filter),
   ]);
 
+  const formattedVendors = vendors.map((v) => {
+    const obj: any = v.toObject();
+    if (!obj.deviceInfo && obj.registrationDevice) {
+      obj.deviceInfo = obj.registrationDevice;
+    }
+    if (!obj.registrationDevice && obj.deviceInfo) {
+      obj.registrationDevice = obj.deviceInfo;
+    }
+    return obj;
+  });
+
   const totalPages = Math.ceil(total / limit) || 1;
 
   return {
-    vendors,
+    vendors: formattedVendors as any,
     total,
     totalPages,
     currentPage: page,
@@ -535,7 +560,14 @@ export const getVendorById = async (idOrRef: string): Promise<IVendor> => {
     throw new ApiError(404, `Vendor with identifier "${clean}" not found`);
   }
 
-  return vendor;
+  const obj: any = vendor.toObject();
+  if (!obj.deviceInfo && obj.registrationDevice) {
+    obj.deviceInfo = obj.registrationDevice;
+  }
+  if (!obj.registrationDevice && obj.deviceInfo) {
+    obj.registrationDevice = obj.deviceInfo;
+  }
+  return obj;
 };
 
 /**

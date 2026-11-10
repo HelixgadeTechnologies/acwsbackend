@@ -166,6 +166,10 @@ const vendorSchema = new Schema<IVendor>(
       type: deviceInfoSchema,
       default: null,
     },
+    deviceInfo: {
+      type: Schema.Types.Mixed,
+      default: null,
+    },
     locationData: {
       type: Schema.Types.Mixed,
       default: null,
@@ -195,6 +199,12 @@ vendorSchema.pre<IVendor>('save', function (next) {
   }
   if (!this.contactName && this.contactPerson) {
     this.contactName = this.contactPerson;
+  }
+  if (this.registrationDevice && !this.deviceInfo) {
+    this.deviceInfo = this.registrationDevice;
+  }
+  if (this.deviceInfo && !this.registrationDevice) {
+    this.registrationDevice = this.deviceInfo;
   }
   next();
 });
