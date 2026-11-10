@@ -37,6 +37,7 @@ export interface IVendor extends Document {
   qrCode?: string;
   publicProfileUrl?: string;
   registrationDevice?: IDeviceInfo | null;
+  deviceInfo?: IDeviceInfo | any | null;
   locationData?: any;
   lastScannedDevice?: IDeviceInfo | null;
   scanCount: number;
@@ -82,8 +83,8 @@ export interface CreateVendorInput {
   stripePaymentIntentId?: string | null;
   paidAt?: Date | null;
   registrationDevice?: IDeviceInfo | null;
+  deviceInfo?: IDeviceInfo | any | null;
   locationData?: any;
-  deviceInfo?: any;
   privacyAcknowledged?: boolean;
   marketingConsent?: boolean;
   notes?: string;

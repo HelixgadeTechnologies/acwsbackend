@@ -212,6 +212,12 @@ attendeeSchema.pre<IAttendee>('save', function (next) {
   if (!this.refCode) {
     this.refCode = generateAttendeeRefCode();
   }
+  if (this.registrationDevice && !this.deviceInfo) {
+    this.deviceInfo = this.registrationDevice;
+  }
+  if (this.deviceInfo && !this.registrationDevice) {
+    this.registrationDevice = this.deviceInfo;
+  }
   next();
 });
 

@@ -11,6 +11,7 @@ export interface IAttendee extends Document {
   phone?: string;
   instagram?: string;
   locationData?: any;
+  deviceInfo?: IDeviceInfo | any | null;
   attendeeType: string;
   weddingTimeframe?: string;
   weddingLocation?: string;
