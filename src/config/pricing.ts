@@ -82,16 +82,16 @@ export const getAttendeeTicketPricing = (ticketType: string = ''): TicketPricing
  */
 export const VENDOR_TIER_PRICING: Record<PaymentTier, { priceInPounds: number; label: string }> = {
   catwalk: {
-    priceInPounds: 500,
-    label: 'Runway Package (Catwalk Only)',
+    priceInPounds: 350,
+    label: 'Fashion Runway',
   },
   standard: {
-    priceInPounds: 650,
-    label: 'Essential Exhibitor Package',
+    priceInPounds: 400,
+    label: 'Exhibitor Stand',
   },
   premium: {
-    priceInPounds: 1050,
-    label: 'Signature Package (Exhibition Space + Catwalk)',
+    priceInPounds: 700,
+    label: 'Designer Catwalk & Stand',
   },
   executive: {
     priceInPounds: 1500,
@@ -102,16 +102,46 @@ export const VENDOR_TIER_PRICING: Record<PaymentTier, { priceInPounds: number; l
 const VENDOR_ALIAS_MAP: Record<string, PaymentTier> = {
   runway: 'catwalk',
   catwalk: 'catwalk',
+  'fashion runway': 'catwalk',
   essential: 'standard',
   standard: 'standard',
+  'exhibitor stand': 'standard',
   signature: 'premium',
   premium: 'premium',
+  'designer catwalk & stand': 'premium',
+  'designer catwalk and stand': 'premium',
   executive: 'executive',
+};
+
+/**
+ * Resolves raw tier keys, labels, or legacy names to canonical PaymentTier.
+ * Checks combined/designer tiers before standalone catwalk/runway to prevent under-matching.
+ */
+export const resolveVendorPaymentTier = (tierInput: string = 'standard'): PaymentTier => {
+  const normalized = (tierInput || '').toLowerCase().trim();
+  if (VENDOR_ALIAS_MAP[normalized]) {
+    return VENDOR_ALIAS_MAP[normalized];
+  }
+  if (
+    normalized.includes('designer') ||
+    normalized.includes('signature') ||
+    normalized.includes('premium') ||
+    (normalized.includes('catwalk') && normalized.includes('stand'))
+  ) {
+    return 'premium';
+  }
+  if (normalized.includes('executive')) {
+    return 'executive';
+  }
+  if (normalized.includes('runway') || normalized.includes('catwalk')) {
+    return 'catwalk';
+  }
+  return 'standard';
 };
 
 export const getVendorTierPricing = (tierInput: string = 'standard'): VendorPricingResult => {
   const normalized = (tierInput || '').toLowerCase().trim();
-  const matchedTier = VENDOR_ALIAS_MAP[normalized] || 'standard';
+  const matchedTier = resolveVendorPaymentTier(normalized);
   const config = VENDOR_TIER_PRICING[matchedTier] || VENDOR_TIER_PRICING.standard;
 
   return {
@@ -120,6 +150,17 @@ export const getVendorTierPricing = (tierInput: string = 'standard'): VendorPric
     priceInPounds: config.priceInPounds,
     amountInPence: config.priceInPounds * 100,
     tierLabel: config.label,
+  };
+};
+
+const buildVendorPublicEntry = (key: string, tier: PaymentTier) => {
+  const config = VENDOR_TIER_PRICING[tier];
+  return {
+    key,
+    tier,
+    label: config.label,
+    priceInPounds: config.priceInPounds,
+    amountInPence: config.priceInPounds * 100,
   };
 };
 
@@ -149,27 +190,9 @@ export const getPublicPricing = () => {
       },
     },
     vendor: {
-      runway: {
-        key: 'runway',
-        tier: 'catwalk',
-        label: 'Runway Package',
-        priceInPounds: 500,
-        amountInPence: 50000,
-      },
-      essential: {
-        key: 'essential',
-        tier: 'standard',
-        label: 'Essential Exhibitor Package',
-        priceInPounds: 650,
-        amountInPence: 65000,
-      },
-      signature: {
-        key: 'signature',
-        tier: 'premium',
-        label: 'Signature Package',
-        priceInPounds: 1050,
-        amountInPence: 105000,
-      },
+      runway: buildVendorPublicEntry('runway', 'catwalk'),
+      essential: buildVendorPublicEntry('essential', 'standard'),
+      signature: buildVendorPublicEntry('signature', 'premium'),
     },
   };
 };

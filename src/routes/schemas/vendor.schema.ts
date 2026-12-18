@@ -1,17 +1,11 @@
 import Joi from 'joi';
+import { resolveVendorPaymentTier } from '../../config/pricing';
 
 const normalizePaymentTier = (value: any) => {
   if (!value || typeof value !== 'string') {
     return 'standard';
   }
-  const clean = value.toLowerCase().trim();
-  if (clean.includes('catwalk') || clean.includes('runway')) return 'catwalk';
-  if (clean.includes('premium') || clean.includes('signature')) return 'premium';
-  if (clean.includes('essential')) return 'standard';
-  if (clean.includes('executive')) return 'executive';
-  if (clean.includes('standard')) return 'standard';
-  if (['standard', 'premium', 'catwalk', 'executive'].includes(clean)) return clean;
-  return 'standard';
+  return resolveVendorPaymentTier(value);
 };
 
 const normalizeArray = (value: any) => {

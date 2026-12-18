@@ -1,5 +1,5 @@
 import assert from 'assert';
-import { getAttendeeTicketPricing, getVendorTierPricing } from '../config/pricing';
+import { getAttendeeTicketPricing, getPublicPricing, getVendorTierPricing } from '../config/pricing';
 import * as stripeService from '../services/stripe.service';
 import app from '../app';
 
@@ -31,16 +31,28 @@ async function runTests() {
   // Test 2: Vendor Tier Pricing
   console.log('Testing Vendor Tier Pricing...');
   const stdPricing = getVendorTierPricing('standard');
-  assert.strictEqual(stdPricing.priceInPounds, 650);
-  assert.strictEqual(stdPricing.amountInPence, 65000);
+  assert.strictEqual(stdPricing.priceInPounds, 400);
+  assert.strictEqual(stdPricing.amountInPence, 40000);
+  assert.strictEqual(stdPricing.tierLabel, 'Exhibitor Stand');
 
   const premPricing = getVendorTierPricing('premium');
-  assert.strictEqual(premPricing.priceInPounds, 1050);
-  assert.strictEqual(premPricing.amountInPence, 105000);
+  assert.strictEqual(premPricing.priceInPounds, 700);
+  assert.strictEqual(premPricing.amountInPence, 70000);
+  assert.strictEqual(premPricing.tierLabel, 'Designer Catwalk & Stand');
+
+  const designerAliasPricing = getVendorTierPricing('Designer catwalk and stand');
+  assert.strictEqual(designerAliasPricing.tier, 'premium');
+  assert.strictEqual(designerAliasPricing.amountInPence, 70000);
 
   const catwalkPricing = getVendorTierPricing('catwalk');
-  assert.strictEqual(catwalkPricing.priceInPounds, 500);
-  assert.strictEqual(catwalkPricing.amountInPence, 50000);
+  assert.strictEqual(catwalkPricing.priceInPounds, 350);
+  assert.strictEqual(catwalkPricing.amountInPence, 35000);
+  assert.strictEqual(catwalkPricing.tierLabel, 'Fashion Runway');
+
+  const publicPricing = getPublicPricing();
+  assert.strictEqual(publicPricing.vendor.runway.priceInPounds, 350);
+  assert.strictEqual(publicPricing.vendor.essential.priceInPounds, 400);
+  assert.strictEqual(publicPricing.vendor.signature.priceInPounds, 700);
 
   const execPricing = getVendorTierPricing('executive');
   assert.strictEqual(execPricing.priceInPounds, 1500);
