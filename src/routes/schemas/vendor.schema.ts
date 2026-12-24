@@ -1,11 +1,25 @@
 import Joi from 'joi';
-import { resolveVendorPaymentTier } from '../../config/pricing';
+import {
+  isSupportedVendorPaymentOption,
+  normalizeVendorPaymentOption,
+  resolveVendorPaymentTier,
+} from '../../config/pricing';
 
 const normalizePaymentTier = (value: any) => {
   if (!value || typeof value !== 'string') {
     return 'standard';
   }
   return resolveVendorPaymentTier(value);
+};
+
+const validateAndNormalizePaymentOption = (value: any, helpers: Joi.CustomHelpers) => {
+  if (value === undefined || value === null || value === '') {
+    return 'full';
+  }
+  if (!isSupportedVendorPaymentOption(value)) {
+    return helpers.error('any.only');
+  }
+  return normalizeVendorPaymentOption(String(value));
 };
 
 const normalizeArray = (value: any) => {
@@ -43,10 +57,29 @@ export const createVendorSchema = Joi.object({
   objectives: Joi.alternatives().try(Joi.array(), Joi.string()).custom(normalizeArray).default([]),
   discoveryChannels: Joi.alternatives().try(Joi.array(), Joi.string()).custom(normalizeArray).default([]),
   clientPriceInPence: Joi.number().optional().allow(null),
+  fullPriceInPence: Joi.number().optional().allow(null),
+  paymentPercentage: Joi.number().optional().allow(null),
+  bookingRefCode: Joi.string().trim().uppercase().allow('', null).optional(),
   paymentTier: Joi.alternatives()
     .try(Joi.string().allow('', null), Joi.any())
     .custom(normalizePaymentTier)
     .default('standard'),
+  paymentOption: Joi.string()
+    .trim()
+    .allow('', null)
+    .custom(validateAndNormalizePaymentOption)
+    .optional()
+    .messages({
+      'any.only': 'Payment option must be full (100%), deposit_70 (70%), or balance_30 (30%)',
+    }),
+  paymentPlan: Joi.string()
+    .trim()
+    .allow('', null)
+    .custom(validateAndNormalizePaymentOption)
+    .optional()
+    .messages({
+      'any.only': 'Payment plan must be full (100%), deposit_70 (70%), or balance_30 (30%)',
+    }),
   privacyAcknowledged: Joi.alternatives()
     .try(Joi.boolean(), Joi.string())
     .custom(normalizeBoolean)
@@ -84,7 +117,7 @@ export const vendorQuerySchema = Joi.object({
   status: Joi.string().valid('pending', 'approved', 'rejected', 'waitlisted').optional(),
   category: Joi.string().trim().optional(),
   paymentTier: Joi.string().valid('standard', 'premium', 'catwalk', 'executive').optional(),
-  paymentStatus: Joi.string().valid('pending', 'paid', 'failed', 'exempt').optional(),
+  paymentStatus: Joi.string().valid('pending', 'deposit_paid', 'paid', 'failed', 'exempt').optional(),
   search: Joi.string().trim().allow('').optional(),
   sortBy: Joi.string().trim().default('-createdAt'),
 });

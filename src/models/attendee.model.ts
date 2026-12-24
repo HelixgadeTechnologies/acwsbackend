@@ -105,9 +105,34 @@ const attendeeSchema = new Schema<IAttendee>(
     },
     paymentStatus: {
       type: String,
-      enum: ['paid', 'pending', 'failed', 'complimentary'],
+      enum: ['paid', 'deposit_paid', 'pending', 'failed', 'complimentary'],
       default: 'pending',
       index: true,
+    },
+    paymentPlan: {
+      type: String,
+      enum: ['full', 'deposit_70'],
+      default: 'full',
+      index: true,
+    },
+    totalTicketAmount: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+    depositAmount: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+    balanceAmount: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+    balanceDueDate: {
+      type: Date,
+      default: null,
     },
     stripeSessionId: {
       type: String,
@@ -122,6 +147,36 @@ const attendeeSchema = new Schema<IAttendee>(
     },
     paidAt: {
       type: Date,
+      default: null,
+    },
+    depositPaidAt: {
+      type: Date,
+      default: null,
+    },
+    depositStripeSessionId: {
+      type: String,
+      trim: true,
+      index: true,
+      default: null,
+    },
+    depositPaymentIntentId: {
+      type: String,
+      trim: true,
+      default: null,
+    },
+    balancePaidAt: {
+      type: Date,
+      default: null,
+    },
+    balanceStripeSessionId: {
+      type: String,
+      trim: true,
+      index: true,
+      default: null,
+    },
+    balancePaymentIntentId: {
+      type: String,
+      trim: true,
       default: null,
     },
     privacyAcknowledged: {

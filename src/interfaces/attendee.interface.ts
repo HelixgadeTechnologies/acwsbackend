@@ -1,7 +1,9 @@
 import { Document, Types } from 'mongoose';
 import { IDeviceInfo } from './device.interface';
 
-export type PaymentStatus = 'paid' | 'pending' | 'failed' | 'complimentary';
+export type PaymentStatus = 'paid' | 'deposit_paid' | 'pending' | 'failed' | 'complimentary';
+export type AttendeePaymentPlan = 'full' | 'deposit_70';
+export type AttendeePaymentOption = 'full' | 'deposit_70' | 'balance_30';
 
 export interface IAttendee extends Document {
   _id: Types.ObjectId;
@@ -24,9 +26,20 @@ export interface IAttendee extends Document {
   ticketPrice: string;
   pricePaid: number;
   paymentStatus: PaymentStatus;
+  paymentPlan?: AttendeePaymentPlan;
+  totalTicketAmount?: number;
+  depositAmount?: number;
+  balanceAmount?: number;
+  balanceDueDate?: Date | null;
   stripeSessionId?: string | null;
   stripePaymentIntentId?: string | null;
   paidAt?: Date | null;
+  depositPaidAt?: Date | null;
+  depositStripeSessionId?: string | null;
+  depositPaymentIntentId?: string | null;
+  balancePaidAt?: Date | null;
+  balanceStripeSessionId?: string | null;
+  balancePaymentIntentId?: string | null;
   privacyAcknowledged: boolean;
   marketingConsent: boolean;
   partnerConsent: boolean;
@@ -62,6 +75,9 @@ export interface PublicAttendeeProfile {
 
 export interface CreateAttendeeInput {
   clientPriceInPence?: number;
+  fullPriceInPence?: number;
+  paymentPercentage?: number;
+  bookingRefCode?: string;
   refCode?: string;
   fullName: string;
   email: string;
@@ -80,6 +96,8 @@ export interface CreateAttendeeInput {
   ticketType?: string;
   ticketPrice?: string;
   pricePaid?: number;
+  paymentOption?: AttendeePaymentOption;
+  paymentPlan?: AttendeePaymentOption;
   paymentStatus?: PaymentStatus;
   stripeSessionId?: string | null;
   stripePaymentIntentId?: string | null;

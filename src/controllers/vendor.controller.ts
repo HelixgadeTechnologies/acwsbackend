@@ -20,7 +20,9 @@ export const register = asyncHandler(async (req: Request, res: Response): Promis
   });
 
   const message = result.checkoutUrl
-    ? `Exhibitor registration initiated. Please complete payment to confirm exhibition stand (Ref: ${result.refCode})`
+    ? result.paymentPlan === 'deposit_70'
+      ? `Exhibitor 70% deposit checkout initiated (£${result.amountDueNow} due now, £${result.remainingBalance} remaining balance). Ref: ${result.refCode}`
+      : `Exhibitor registration initiated. Please complete payment to confirm exhibition stand (Ref: ${result.refCode})`
     : `Exhibitor registration submitted successfully. Your reference code is ${result.refCode}`;
 
   res.status(201).json(
@@ -29,6 +31,11 @@ export const register = asyncHandler(async (req: Request, res: Response): Promis
       {
         vendor: result.vendor,
         refCode: result.refCode,
+        paymentPlan: result.paymentPlan,
+        totalPackageAmount: result.totalPackageAmount,
+        amountDueNow: result.amountDueNow,
+        remainingBalance: result.remainingBalance,
+        balanceDueDate: result.balanceDueDate,
         qrCode: result.qrCode,
         publicProfileUrl: result.publicProfileUrl,
         checkoutUrl: result.checkoutUrl,

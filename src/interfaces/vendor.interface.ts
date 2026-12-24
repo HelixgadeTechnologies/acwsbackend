@@ -3,7 +3,9 @@ import { IDeviceInfo } from './device.interface';
 
 export type VendorStatus = 'pending' | 'approved' | 'rejected' | 'waitlisted';
 export type PaymentTier = 'standard' | 'premium' | 'catwalk' | 'executive';
-export type VendorPaymentStatus = 'pending' | 'paid' | 'failed' | 'exempt';
+export type VendorPaymentStatus = 'pending' | 'deposit_paid' | 'paid' | 'failed' | 'exempt';
+export type VendorPaymentPlan = 'full' | 'deposit_70';
+export type VendorPaymentOption = 'full' | 'deposit_70' | 'balance_30';
 
 export interface IVendor extends Document {
   _id: Types.ObjectId;
@@ -26,10 +28,21 @@ export interface IVendor extends Document {
   discoveryChannels: string[];
   paymentTier: PaymentTier;
   paymentStatus: VendorPaymentStatus;
+  paymentPlan?: VendorPaymentPlan;
+  totalPackageAmount?: number;
+  depositAmount?: number;
+  balanceAmount?: number;
+  balanceDueDate?: Date | null;
   pricePaid: number;
   stripeSessionId?: string | null;
   stripePaymentIntentId?: string | null;
   paidAt?: Date | null;
+  depositPaidAt?: Date | null;
+  depositStripeSessionId?: string | null;
+  depositPaymentIntentId?: string | null;
+  balancePaidAt?: Date | null;
+  balanceStripeSessionId?: string | null;
+  balancePaymentIntentId?: string | null;
   privacyAcknowledged: boolean;
   marketingConsent: boolean;
   notes?: string;
@@ -60,6 +73,9 @@ export interface PublicVendorProfile {
 
 export interface CreateVendorInput {
   clientPriceInPence?: number;
+  fullPriceInPence?: number;
+  paymentPercentage?: number;
+  bookingRefCode?: string;
   refCode?: string;
   businessName: string;
   contactPerson?: string;
@@ -77,6 +93,8 @@ export interface CreateVendorInput {
   objectives?: string[];
   discoveryChannels?: string[];
   paymentTier?: PaymentTier;
+  paymentOption?: VendorPaymentOption;
+  paymentPlan?: VendorPaymentOption;
   paymentStatus?: VendorPaymentStatus;
   pricePaid?: number;
   stripeSessionId?: string | null;
@@ -114,4 +132,7 @@ export interface VendorStatsResult {
   premium: number;
   standard: number;
   executive?: number;
+  depositPaidCount?: number;
+  paidInFullCount?: number;
+  totalOutstandingBalance?: number;
 }

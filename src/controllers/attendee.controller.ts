@@ -20,7 +20,9 @@ export const register = asyncHandler(async (req: Request, res: Response): Promis
   });
 
   const message = result.checkoutUrl
-    ? `Ticket registration initiated. Please complete payment to confirm pass (Ref: ${result.refCode})`
+    ? result.paymentPlan === 'deposit_70'
+      ? `Ticket 70% deposit checkout initiated (£${result.amountDueNow} due now, £${result.remainingBalance} remaining balance). Ref: ${result.refCode}`
+      : `Ticket registration initiated. Please complete payment to confirm pass (Ref: ${result.refCode})`
     : `Ticket registration confirmed successfully. Your pass reference code is ${result.refCode}`;
 
   res.status(201).json(
@@ -29,6 +31,11 @@ export const register = asyncHandler(async (req: Request, res: Response): Promis
       {
         attendee: result.attendee,
         refCode: result.refCode,
+        paymentPlan: result.paymentPlan,
+        totalTicketAmount: result.totalTicketAmount,
+        amountDueNow: result.amountDueNow,
+        remainingBalance: result.remainingBalance,
+        balanceDueDate: result.balanceDueDate,
         qrCode: result.qrCode,
         publicPassUrl: result.publicPassUrl,
         checkoutUrl: result.checkoutUrl,

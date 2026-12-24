@@ -1,5 +1,12 @@
 import assert from 'assert';
-import { getAttendeeTicketPricing, getPublicPricing, getVendorTierPricing } from '../config/pricing';
+import {
+  getAttendeeTicketPricing,
+  getPublicPricing,
+  getVendorPaymentSplit,
+  getVendorTierPricing,
+  isSupportedVendorPaymentOption,
+  normalizeVendorPaymentOption,
+} from '../config/pricing';
 import * as stripeService from '../services/stripe.service';
 import app from '../app';
 
@@ -57,7 +64,75 @@ async function runTests() {
   const execPricing = getVendorTierPricing('executive');
   assert.strictEqual(execPricing.priceInPounds, 1500);
   assert.strictEqual(execPricing.amountInPence, 150000);
-  console.log('✓ Vendor Tier Pricing passed.');
+
+  // Split 70% Deposit / 100% Full / 30% Balance verification
+  const runwaySplit = getVendorPaymentSplit('catwalk');
+  assert.strictEqual(runwaySplit.totalInPounds, 350);
+  assert.strictEqual(runwaySplit.depositInPounds, 245);
+  assert.strictEqual(runwaySplit.balanceInPounds, 105);
+  assert.strictEqual(runwaySplit.depositInPence + runwaySplit.balanceInPence, 35000);
+
+  const standSplit = getVendorPaymentSplit('standard');
+  assert.strictEqual(standSplit.totalInPounds, 400);
+  assert.strictEqual(standSplit.depositInPounds, 280);
+  assert.strictEqual(standSplit.balanceInPounds, 120);
+  assert.strictEqual(standSplit.depositInPence + standSplit.balanceInPence, 40000);
+
+  const designerSplit = getVendorPaymentSplit('premium');
+  assert.strictEqual(designerSplit.totalInPounds, 700);
+  assert.strictEqual(designerSplit.depositInPounds, 490);
+  assert.strictEqual(designerSplit.balanceInPounds, 210);
+  assert.strictEqual(designerSplit.depositInPence + designerSplit.balanceInPence, 70000);
+
+  assert.strictEqual(publicPricing.vendor.essential.depositInPounds, 280);
+  assert.strictEqual(publicPricing.vendor.essential.balanceInPounds, 120);
+  assert.strictEqual(publicPricing.vendor.essential.paymentOptions.length, 3);
+
+  // Attendee 70% / Full / 30% Split verification
+  const { getAttendeePaymentSplit } = require('../config/pricing');
+  const { createAttendeeSchema } = require('../routes/schemas/attendee.schema');
+  const generalSplit = getAttendeePaymentSplit('General Admission');
+  assert.strictEqual(generalSplit.totalInPounds, 20);
+  assert.strictEqual(generalSplit.depositInPounds, 14);
+  assert.strictEqual(generalSplit.balanceInPounds, 6);
+  assert.strictEqual(generalSplit.depositInPence + generalSplit.balanceInPence, 2000);
+
+  const coupleSplit = getAttendeePaymentSplit('Couple Ticket');
+  assert.strictEqual(coupleSplit.totalInPounds, 35);
+  assert.strictEqual(coupleSplit.depositInPounds, 24.5);
+  assert.strictEqual(coupleSplit.balanceInPounds, 10.5);
+  assert.strictEqual(coupleSplit.depositInPence + coupleSplit.balanceInPence, 3500);
+
+  const vipSplit = getAttendeePaymentSplit('VIP');
+  assert.strictEqual(vipSplit.totalInPounds, 40);
+  assert.strictEqual(vipSplit.depositInPounds, 28);
+  assert.strictEqual(vipSplit.balanceInPounds, 12);
+  assert.strictEqual(vipSplit.depositInPence + vipSplit.balanceInPence, 4000);
+
+  assert.strictEqual(publicPricing.attendee.couple.depositInPounds, 24.5);
+  assert.strictEqual(publicPricing.attendee.couple.balanceInPounds, 10.5);
+  assert.strictEqual(publicPricing.attendee.couple.paymentOptions.length, 3);
+
+  const validAttDeposit = createAttendeeSchema.validate({
+    fullName: 'Ama Mensah',
+    email: 'ama@example.com',
+    attendeeType: 'Bride',
+    ticketType: 'Couple Ticket',
+    paymentOption: 'deposit_70',
+    clientPriceInPence: 2450,
+    fullPriceInPence: 3500,
+    paymentPercentage: 70,
+    privacyAcknowledged: true,
+  });
+  assert.strictEqual(validAttDeposit.error, undefined);
+  assert.strictEqual(validAttDeposit.value.paymentOption, 'deposit_70');
+
+  assert.strictEqual(normalizeVendorPaymentOption('70%'), 'deposit_70');
+  assert.strictEqual(normalizeVendorPaymentOption('full'), 'full');
+  assert.strictEqual(normalizeVendorPaymentOption('30%'), 'balance_30');
+  assert.strictEqual(isSupportedVendorPaymentOption('deposit_70'), true);
+  assert.strictEqual(isSupportedVendorPaymentOption('50%'), false);
+  console.log('✓ Vendor Tier Pricing and 70%/30% split calculations passed.');
 
   // Test 3: Stripe Checkout Session Mock/Live Generator
   console.log('Testing Checkout Session Generator for Attendee...');
@@ -199,6 +274,61 @@ async function runTests() {
   };
   assert.strictEqual(resolveFrontendUrl(mockReqWithCustomBody), 'https://acwsevents.com');
   console.log('✓ Frontend URL resolution correctly detects website origin and body override.');
+
+  // Test 10: Vendor 70% / Full / 30% Balance Schemas & Functions
+  console.log('Testing Vendor Split Payment Schemas & Balance Handlers...');
+  const { createVendorSchema } = require('../routes/schemas/vendor.schema');
+  const { vendorBalanceLookupSchema } = require('../routes/schemas/payment.schema');
+
+  const validDepositInput = createVendorSchema.validate({
+    businessName: 'Zuri Couture',
+    email: 'zuri@example.com',
+    category: 'fashion',
+    paymentTier: 'standard',
+    paymentOption: '70%',
+  });
+  assert.strictEqual(validDepositInput.error, undefined);
+  assert.strictEqual(validDepositInput.value.paymentOption, 'deposit_70');
+
+  const invalidOptionInput = createVendorSchema.validate({
+    businessName: 'Zuri Couture',
+    email: 'zuri@example.com',
+    category: 'fashion',
+    paymentOption: '50%',
+  });
+  assert(invalidOptionInput.error !== undefined, 'Invalid paymentOption should be rejected');
+
+  const emptyLookup = vendorBalanceLookupSchema.validate({ refCode: '', email: '' });
+  assert(emptyLookup.error !== undefined, 'Empty refCode and email should be rejected');
+
+  const validLookup = vendorBalanceLookupSchema.validate({ refCode: 'acws-2027-vnd-abcde' });
+  assert.strictEqual(validLookup.error, undefined);
+  assert.strictEqual(validLookup.value.refCode, 'ACWS-2027-VND-ABCDE');
+
+  assert.strictEqual(typeof vendorService.lookupVendorBalance, 'function');
+  assert.strictEqual(typeof vendorService.initiateVendorBalancePayment, 'function');
+  assert.strictEqual(typeof vendorService.finalizeVendorBalancePayment, 'function');
+  assert.strictEqual(typeof stripeService.createVendorBalanceCheckoutSession, 'function');
+
+  try {
+    const balanceSession = await stripeService.createVendorBalanceCheckoutSession({
+      _id: '507f191e810c19729de860eb',
+      businessName: 'Zuri Couture',
+      email: 'zuri@example.com',
+      refCode: 'ACWS-2027-VND-ZURI1',
+      paymentTier: 'standard',
+      balanceAmountInPounds: 120,
+    });
+    assert(balanceSession.checkoutUrl !== null);
+    console.log(`✓ Vendor 30% Balance Checkout Session created: ${balanceSession.checkoutUrl}`);
+  } catch (err: any) {
+    if (err.type === 'StripeConnectionError' || err.code === 'ENOTFOUND') {
+      console.log('ℹ Vendor 30% balance Stripe API live call skipped (sandbox/offline environment).');
+    } else {
+      throw err;
+    }
+  }
+  console.log('✓ Vendor split payment schemas and balance handlers verified.');
 
   console.log('--- ALL STRIPE INTEGRATION TESTS PASSED ---');
 }

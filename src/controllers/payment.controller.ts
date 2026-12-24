@@ -12,6 +12,7 @@ import PendingRegistration from '../models/pendingRegistration.model';
 import asyncHandler from '../utils/asyncHandler';
 import ApiResponse from '../utils/ApiResponse';
 import ApiError from '../utils/ApiError';
+import { resolveFrontendUrl } from '../utils/url.util';
 import logger from '../utils/logger';
 
 /**
@@ -45,8 +46,8 @@ export const handleWebhook = async (req: Request, res: Response): Promise<void> 
           : (session.payment_intent as any)?.id || null;
       const amountPaid = session.amount_total ? session.amount_total / 100 : undefined;
 
-      if (regType === 'attendee') {
-        const attendee = await attendeeService.finalizeAttendeeRegistration(
+      if (regType === 'attendee_balance') {
+        const attendee = await attendeeService.finalizeAttendeeBalancePayment(
           session.id,
           paymentIntentId,
           amountPaid,
@@ -55,13 +56,30 @@ export const handleWebhook = async (req: Request, res: Response): Promise<void> 
 
         if (attendee) {
           logger.info(
-            `Payment completed. Stored Attendee in database: ${attendee.fullName} (${attendee.refCode})`
+            `30% balance completed. Attendee settled in full: ${attendee.fullName} (${attendee.refCode})`
+          );
+        } else {
+          logger.warn(`No matching attendee found for balance session ${session.id}`);
+        }
+      } else if (regType === 'attendee') {
+        const paymentStage = metadata.paymentStage;
+        const attendee = await attendeeService.finalizeAttendeeRegistration(
+          session.id,
+          paymentIntentId,
+          amountPaid,
+          refCode,
+          paymentStage
+        );
+
+        if (attendee) {
+          logger.info(
+            `Payment completed (${attendee.paymentStatus}). Stored Attendee in database: ${attendee.fullName} (${attendee.refCode})`
           );
         } else {
           logger.warn(`No pending attendee registration found for session ${session.id}`);
         }
-      } else if (regType === 'vendor') {
-        const vendor = await vendorService.finalizeVendorRegistration(
+      } else if (regType === 'vendor_balance') {
+        const vendor = await vendorService.finalizeVendorBalancePayment(
           session.id,
           paymentIntentId,
           amountPaid,
@@ -70,7 +88,24 @@ export const handleWebhook = async (req: Request, res: Response): Promise<void> 
 
         if (vendor) {
           logger.info(
-            `Payment completed. Stored Vendor in database: ${vendor.businessName} (${vendor.refCode})`
+            `30% balance completed. Vendor settled in full: ${vendor.businessName} (${vendor.refCode})`
+          );
+        } else {
+          logger.warn(`No matching vendor found for balance session ${session.id}`);
+        }
+      } else if (regType === 'vendor') {
+        const paymentStage = metadata.paymentStage;
+        const vendor = await vendorService.finalizeVendorRegistration(
+          session.id,
+          paymentIntentId,
+          amountPaid,
+          refCode,
+          paymentStage
+        );
+
+        if (vendor) {
+          logger.info(
+            `Payment completed (${vendor.paymentStatus}). Stored Vendor in database: ${vendor.businessName} (${vendor.refCode})`
           );
         } else {
           logger.warn(`No pending vendor registration found for session ${session.id}`);
@@ -98,6 +133,348 @@ export const handleWebhook = async (req: Request, res: Response): Promise<void> 
   res.status(200).json({ received: true });
 };
 
+const findAttendeeBySessionId = async (sessionId: string): Promise<IAttendee | null> => {
+  return Attendee.findOne({
+    $or: [
+      { stripeSessionId: sessionId },
+      { depositStripeSessionId: sessionId },
+      { balanceStripeSessionId: sessionId },
+    ],
+  });
+};
+
+const formatAttendeeVerificationData = (
+  attendee: IAttendee,
+  websiteUrl?: string,
+  sessionId?: string
+) => {
+  const isBalanceSession = Boolean(sessionId && attendee.balanceStripeSessionId === sessionId);
+  const paymentOption = isBalanceSession
+    ? 'balance_30'
+    : attendee.paymentStatus === 'deposit_paid'
+    ? 'deposit_70'
+    : 'full_100';
+  const totalAmount = attendee.totalTicketAmount || attendee.pricePaid || 0;
+  const settledNow = isBalanceSession
+    ? Math.max(0, Number((totalAmount - (attendee.depositAmount || 0)).toFixed(2)))
+    : attendee.pricePaid;
+
+  return {
+    type: 'attendee',
+    refCode: attendee.refCode,
+    fullName: attendee.fullName,
+    email: attendee.email,
+    ticketType: attendee.ticketType,
+    paymentStatus: attendee.paymentStatus,
+    paymentPlan: attendee.paymentPlan || 'full',
+    paymentOption,
+    totalTicketAmount: totalAmount,
+    fullPriceInPence: Math.round(totalAmount * 100),
+    amountPaidInPence: Math.round((settledNow || 0) * 100),
+    fastTrackPass: attendee.fastTrackPass,
+    pricePaid: attendee.pricePaid,
+    balanceAmount: attendee.balanceAmount || 0,
+    balanceDueDate: attendee.balanceDueDate
+      ? attendee.balanceDueDate.toISOString().split('T')[0]
+      : null,
+    qrCode: attendee.qrCode,
+    publicPassUrl: attendee.publicPassUrl,
+    ...(websiteUrl ? { websiteUrl } : {}),
+  };
+};
+
+const resolveAttendeeFromSession = async (sessionId: string): Promise<IAttendee | null> => {
+  const existing = await findAttendeeBySessionId(sessionId);
+
+  if (existing) {
+    if (existing.balanceStripeSessionId === sessionId && existing.paymentStatus !== 'paid') {
+      if (sessionId.startsWith('mock_session_att_bal_')) {
+        return attendeeService.finalizeAttendeeBalancePayment(sessionId);
+      }
+      const stripeSession = await stripeService.retrieveCheckoutSession(sessionId);
+      if (stripeSession && stripeSession.payment_status === 'paid') {
+        const paymentIntentId =
+          typeof stripeSession.payment_intent === 'string'
+            ? stripeSession.payment_intent
+            : null;
+        const amountPaid = stripeSession.amount_total
+          ? stripeSession.amount_total / 100
+          : undefined;
+        return attendeeService.finalizeAttendeeBalancePayment(
+          sessionId,
+          paymentIntentId,
+          amountPaid,
+          stripeSession.metadata?.refCode || existing.refCode
+        );
+      }
+      return null;
+    }
+
+    return existing;
+  }
+
+  if (sessionId.startsWith('mock_session_att_bal_')) {
+    return attendeeService.finalizeAttendeeBalancePayment(sessionId);
+  }
+
+  if (sessionId.startsWith('mock_session_att_')) {
+    const mockStage = sessionId.includes('_dep_') ? 'deposit_70' : 'full';
+    return attendeeService.finalizeAttendeeRegistration(
+      sessionId,
+      null,
+      undefined,
+      undefined,
+      mockStage
+    );
+  }
+
+  return null;
+};
+
+const findVendorBySessionId = async (sessionId: string): Promise<IVendor | null> => {
+  return Vendor.findOne({
+    $or: [
+      { stripeSessionId: sessionId },
+      { depositStripeSessionId: sessionId },
+      { balanceStripeSessionId: sessionId },
+    ],
+  });
+};
+
+const formatVendorVerificationData = (
+  vendor: IVendor,
+  websiteUrl?: string,
+  sessionId?: string
+) => {
+  const isBalanceSession = Boolean(sessionId && vendor.balanceStripeSessionId === sessionId);
+  const paymentOption = isBalanceSession
+    ? 'balance_30'
+    : vendor.paymentStatus === 'deposit_paid'
+    ? 'deposit_70'
+    : 'full_100';
+  const totalAmount = vendor.totalPackageAmount || vendor.pricePaid || 0;
+  const settledNow = isBalanceSession
+    ? Math.max(0, Number((totalAmount - (vendor.depositAmount || 0)).toFixed(2)))
+    : vendor.pricePaid;
+
+  return {
+    type: 'vendor',
+    refCode: vendor.refCode,
+    businessName: vendor.businessName,
+    email: vendor.email,
+    paymentTier: vendor.paymentTier,
+    paymentStatus: vendor.paymentStatus,
+    paymentPlan: vendor.paymentPlan || 'full',
+    paymentOption,
+    totalPackageAmount: totalAmount,
+    fullPriceInPence: Math.round(totalAmount * 100),
+    amountPaidInPence: Math.round((settledNow || 0) * 100),
+    status: vendor.status,
+    pricePaid: vendor.pricePaid,
+    balanceAmount: vendor.balanceAmount || 0,
+    balanceDueDate: vendor.balanceDueDate
+      ? vendor.balanceDueDate.toISOString().split('T')[0]
+      : null,
+    qrCode: vendor.qrCode,
+    publicProfileUrl: vendor.publicProfileUrl,
+    ...(websiteUrl ? { websiteUrl } : {}),
+  };
+};
+
+const resolveVendorFromSession = async (sessionId: string): Promise<IVendor | null> => {
+  const existing = await findVendorBySessionId(sessionId);
+
+  if (existing) {
+    // If this is a newly created 30% balance session that has not yet finalized, check Stripe/mock completion
+    if (existing.balanceStripeSessionId === sessionId && existing.paymentStatus !== 'paid') {
+      if (sessionId.startsWith('mock_session_vnd_bal_')) {
+        return vendorService.finalizeVendorBalancePayment(sessionId);
+      }
+      const stripeSession = await stripeService.retrieveCheckoutSession(sessionId);
+      if (stripeSession && stripeSession.payment_status === 'paid') {
+        const paymentIntentId =
+          typeof stripeSession.payment_intent === 'string'
+            ? stripeSession.payment_intent
+            : null;
+        const amountPaid = stripeSession.amount_total
+          ? stripeSession.amount_total / 100
+          : undefined;
+        return vendorService.finalizeVendorBalancePayment(
+          sessionId,
+          paymentIntentId,
+          amountPaid,
+          stripeSession.metadata?.refCode || existing.refCode
+        );
+      }
+      return null;
+    }
+
+    return existing;
+  }
+
+  if (sessionId.startsWith('mock_session_vnd_bal_')) {
+    return vendorService.finalizeVendorBalancePayment(sessionId);
+  }
+
+  if (sessionId.startsWith('mock_session_vnd_')) {
+    const mockStage = sessionId.includes('_dep_') ? 'deposit_70' : 'full';
+    return vendorService.finalizeVendorRegistration(
+      sessionId,
+      null,
+      undefined,
+      undefined,
+      mockStage
+    );
+  }
+
+  return null;
+};
+
+/**
+ * POST /api/v1/payments/vendor-balance/lookup
+ * Checks remaining 30% balance status for an existing exhibitor booking
+ */
+export const lookupVendorBalance = asyncHandler(
+  async (req: Request, res: Response): Promise<void> => {
+    const { refCode, email } = req.body;
+    const summary = await vendorService.lookupVendorBalance(refCode, email);
+    res
+      .status(200)
+      .json(new ApiResponse(200, summary, 'Exhibitor balance details retrieved successfully'));
+  }
+);
+
+/**
+ * POST /api/v1/payments/vendor-balance/checkout
+ * Creates a Stripe Checkout session to settle a vendor's remaining 30% balance
+ */
+export const createVendorBalanceCheckout = asyncHandler(
+  async (req: Request, res: Response): Promise<void> => {
+    const { refCode, email } = req.body;
+    const frontendUrl = resolveFrontendUrl(req);
+    const result = await vendorService.initiateVendorBalancePayment({
+      refCode,
+      email,
+      frontendUrl,
+    });
+    res
+      .status(200)
+      .json(
+        new ApiResponse(
+          200,
+          result,
+          `30% remaining balance checkout initiated (£${result.balanceAmount} due). Ref: ${result.refCode}`
+        )
+      );
+  }
+);
+
+/**
+ * POST /api/v1/payments/attendee-balance/lookup
+ */
+export const lookupAttendeeBalance = asyncHandler(
+  async (req: Request, res: Response): Promise<void> => {
+    const { refCode, email } = req.body;
+    const summary = await attendeeService.lookupAttendeeBalance(refCode, email);
+    res
+      .status(200)
+      .json(new ApiResponse(200, summary, 'Attendee balance details retrieved successfully'));
+  }
+);
+
+/**
+ * POST /api/v1/payments/attendee-balance/checkout
+ */
+export const createAttendeeBalanceCheckout = asyncHandler(
+  async (req: Request, res: Response): Promise<void> => {
+    const { refCode, email } = req.body;
+    const frontendUrl = resolveFrontendUrl(req);
+    const result = await attendeeService.initiateAttendeeBalancePayment({
+      refCode,
+      email,
+      frontendUrl,
+    });
+    res
+      .status(200)
+      .json(
+        new ApiResponse(
+          200,
+          result,
+          `30% remaining ticket balance checkout initiated (£${result.balanceAmount} due). Ref: ${result.refCode}`
+        )
+      );
+  }
+);
+
+const inferBalanceContext = (context?: string, refCode?: string): 'vendor' | 'attendee' | null => {
+  if (context === 'vendor' || context === 'attendee') return context;
+  const upper = (refCode || '').toUpperCase().trim();
+  if (upper.includes('-VND-')) return 'vendor';
+  if (upper.includes('-ATT-')) return 'attendee';
+  return null;
+};
+
+/**
+ * POST /api/v1/payments/balance/lookup
+ * Unified 30% balance lookup supporting both vendor and attendee bookings
+ */
+export const lookupBalance = asyncHandler(
+  async (req: Request, res: Response): Promise<void> => {
+    const { context, refCode, email } = req.body;
+    const inferred = inferBalanceContext(context, refCode);
+
+    if (inferred === 'vendor') {
+      const summary = await vendorService.lookupVendorBalance(refCode, email);
+      res.status(200).json(new ApiResponse(200, { context: 'vendor', ...summary }, 'Balance details retrieved'));
+      return;
+    }
+    if (inferred === 'attendee') {
+      const summary = await attendeeService.lookupAttendeeBalance(refCode, email);
+      res.status(200).json(new ApiResponse(200, { context: 'attendee', ...summary }, 'Balance details retrieved'));
+      return;
+    }
+
+    try {
+      const summary = await vendorService.lookupVendorBalance(refCode, email);
+      res.status(200).json(new ApiResponse(200, { context: 'vendor', ...summary }, 'Balance details retrieved'));
+    } catch {
+      const summary = await attendeeService.lookupAttendeeBalance(refCode, email);
+      res.status(200).json(new ApiResponse(200, { context: 'attendee', ...summary }, 'Balance details retrieved'));
+    }
+  }
+);
+
+/**
+ * POST /api/v1/payments/balance/checkout
+ * Unified 30% balance Stripe Checkout supporting both vendor and attendee bookings
+ */
+export const createBalanceCheckout = asyncHandler(
+  async (req: Request, res: Response): Promise<void> => {
+    const { context, refCode, email } = req.body;
+    const frontendUrl = resolveFrontendUrl(req);
+    const inferred = inferBalanceContext(context, refCode);
+
+    if (inferred === 'vendor') {
+      const result = await vendorService.initiateVendorBalancePayment({ refCode, email, frontendUrl });
+      res.status(200).json(new ApiResponse(200, { context: 'vendor', ...result }, `30% balance checkout initiated (£${result.balanceAmount})`));
+      return;
+    }
+    if (inferred === 'attendee') {
+      const result = await attendeeService.initiateAttendeeBalancePayment({ refCode, email, frontendUrl });
+      res.status(200).json(new ApiResponse(200, { context: 'attendee', ...result }, `30% balance checkout initiated (£${result.balanceAmount})`));
+      return;
+    }
+
+    try {
+      const result = await vendorService.initiateVendorBalancePayment({ refCode, email, frontendUrl });
+      res.status(200).json(new ApiResponse(200, { context: 'vendor', ...result }, `30% balance checkout initiated (£${result.balanceAmount})`));
+    } catch {
+      const result = await attendeeService.initiateAttendeeBalancePayment({ refCode, email, frontendUrl });
+      res.status(200).json(new ApiResponse(200, { context: 'attendee', ...result }, `30% balance checkout initiated (£${result.balanceAmount})`));
+    }
+  }
+);
+
 /**
  * GET /api/v1/payments/verify-session/:sessionId
  * Allows the frontend return page to verify checkout session status and display passes.
@@ -110,102 +487,34 @@ export const verifySession = asyncHandler(async (req: Request, res: Response): P
     throw new ApiError(400, 'Session ID is required');
   }
 
-  // 1. Check if Attendee is already saved in the database
-  let attendee: IAttendee | null = await Attendee.findOne({ stripeSessionId: sessionId });
+  // 1. Check if Attendee (initial full/deposit or balance session) is stored or ready to finalize
+  let attendee: IAttendee | null = await resolveAttendeeFromSession(sessionId);
   if (attendee) {
-    res.status(200).json(
-      new ApiResponse(
-        200,
-        {
-          type: 'attendee',
-          refCode: attendee.refCode,
-          fullName: attendee.fullName,
-          email: attendee.email,
-          ticketType: attendee.ticketType,
-          paymentStatus: attendee.paymentStatus,
-          fastTrackPass: attendee.fastTrackPass,
-          pricePaid: attendee.pricePaid,
-          qrCode: attendee.qrCode,
-          publicPassUrl: attendee.publicPassUrl,
-        },
-        'Attendee payment verified and pass confirmed'
-      )
-    );
+    const msg =
+      attendee.paymentStatus === 'deposit_paid'
+        ? 'Attendee 70% deposit verified and pass reserved'
+        : 'Attendee payment verified and pass confirmed';
+    res.status(200).json(new ApiResponse(200, formatAttendeeVerificationData(attendee, undefined, sessionId), msg));
     return;
   }
 
-  // 2. Check if Vendor is already saved in the database
-  let vendor: IVendor | null = await Vendor.findOne({ stripeSessionId: sessionId });
+  // 2. Check if Vendor (initial full/deposit or balance session) is stored or ready to finalize
+  let vendor: IVendor | null = await resolveVendorFromSession(sessionId);
   if (vendor) {
-    res.status(200).json(
-      new ApiResponse(
-        200,
-        {
-          type: 'vendor',
-          refCode: vendor.refCode,
-          businessName: vendor.businessName,
-          email: vendor.email,
-          paymentTier: vendor.paymentTier,
-          paymentStatus: vendor.paymentStatus,
-          status: vendor.status,
-          pricePaid: vendor.pricePaid,
-          qrCode: vendor.qrCode,
-          publicProfileUrl: vendor.publicProfileUrl,
-        },
-        'Vendor payment verified and profile confirmed'
-      )
-    );
+    const msg =
+      vendor.paymentStatus === 'deposit_paid'
+        ? 'Vendor 70% deposit verified and booking secured'
+        : 'Vendor payment verified and profile confirmed';
+    res.status(200).json(new ApiResponse(200, formatVendorVerificationData(vendor, undefined, sessionId), msg));
     return;
   }
 
-  // 3. If mock session (in test mode), finalize from PendingRegistration directly
-  if (sessionId.startsWith('mock_session_')) {
-    if (sessionId.includes('_att_')) {
-      attendee = await attendeeService.finalizeAttendeeRegistration(sessionId);
-      if (attendee) {
-        res.status(200).json(
-          new ApiResponse(
-            200,
-            {
-              type: 'attendee',
-              refCode: attendee.refCode,
-              fullName: attendee.fullName,
-              ticketType: attendee.ticketType,
-              paymentStatus: attendee.paymentStatus,
-              qrCode: attendee.qrCode,
-            },
-            'Attendee pass confirmed'
-          )
-        );
-        return;
-      }
-    } else if (sessionId.includes('_vnd_')) {
-      vendor = await vendorService.finalizeVendorRegistration(sessionId);
-      if (vendor) {
-        res.status(200).json(
-          new ApiResponse(
-            200,
-            {
-              type: 'vendor',
-              refCode: vendor.refCode,
-              businessName: vendor.businessName,
-              paymentStatus: vendor.paymentStatus,
-              status: vendor.status,
-              qrCode: vendor.qrCode,
-            },
-            'Vendor profile confirmed'
-          )
-        );
-        return;
-      }
-    }
-  }
-
-  // 4. Retrieve live session from Stripe and finalize if paid
+  // 3. Retrieve live session from Stripe and finalize if paid
   const stripeSession = await stripeService.retrieveCheckoutSession(sessionId);
   if (stripeSession && stripeSession.payment_status === 'paid') {
     const regType = stripeSession.metadata?.type;
     const refCode = stripeSession.metadata?.refCode;
+    const paymentStage = stripeSession.metadata?.paymentStage;
     const paymentIntentId =
       typeof stripeSession.payment_intent === 'string'
         ? stripeSession.payment_intent
@@ -214,8 +523,8 @@ export const verifySession = asyncHandler(async (req: Request, res: Response): P
       ? stripeSession.amount_total / 100
       : undefined;
 
-    if (regType === 'attendee') {
-      attendee = await attendeeService.finalizeAttendeeRegistration(
+    if (regType === 'attendee_balance') {
+      attendee = await attendeeService.finalizeAttendeeBalancePayment(
         sessionId,
         paymentIntentId,
         amountPaid,
@@ -225,19 +534,47 @@ export const verifySession = asyncHandler(async (req: Request, res: Response): P
         res.status(200).json(
           new ApiResponse(
             200,
-            {
-              type: 'attendee',
-              refCode: attendee.refCode,
-              fullName: attendee.fullName,
-              ticketType: attendee.ticketType,
-              paymentStatus: attendee.paymentStatus,
-              fastTrackPass: attendee.fastTrackPass,
-              qrCode: attendee.qrCode,
-              publicPassUrl: attendee.publicPassUrl,
-            },
-            'Attendee payment verified and pass confirmed'
+            formatAttendeeVerificationData(attendee, undefined, sessionId),
+            'Attendee 30% remaining balance verified and pass paid in full'
           )
         );
+        return;
+      }
+    } else if (regType === 'attendee') {
+      attendee = await attendeeService.finalizeAttendeeRegistration(
+        sessionId,
+        paymentIntentId,
+        amountPaid,
+        refCode,
+        paymentStage
+      );
+      if (attendee) {
+        const msg =
+          attendee.paymentStatus === 'deposit_paid'
+            ? 'Attendee 70% deposit verified and pass reserved'
+            : 'Attendee payment verified and pass confirmed';
+        res.status(200).json(
+          new ApiResponse(200, formatAttendeeVerificationData(attendee, undefined, sessionId), msg)
+        );
+        return;
+      }
+    } else if (regType === 'vendor_balance') {
+      vendor = await vendorService.finalizeVendorBalancePayment(
+        sessionId,
+        paymentIntentId,
+        amountPaid,
+        refCode
+      );
+      if (vendor) {
+        res
+          .status(200)
+          .json(
+            new ApiResponse(
+              200,
+              formatVendorVerificationData(vendor, undefined, sessionId),
+              'Vendor 30% remaining balance verified and booking paid in full'
+            )
+          );
         return;
       }
     } else if (regType === 'vendor') {
@@ -245,25 +582,15 @@ export const verifySession = asyncHandler(async (req: Request, res: Response): P
         sessionId,
         paymentIntentId,
         amountPaid,
-        refCode
+        refCode,
+        paymentStage
       );
       if (vendor) {
-        res.status(200).json(
-          new ApiResponse(
-            200,
-            {
-              type: 'vendor',
-              refCode: vendor.refCode,
-              businessName: vendor.businessName,
-              paymentTier: vendor.paymentTier,
-              paymentStatus: vendor.paymentStatus,
-              status: vendor.status,
-              qrCode: vendor.qrCode,
-              publicProfileUrl: vendor.publicProfileUrl,
-            },
-            'Vendor payment verified and profile confirmed'
-          )
-        );
+        const msg =
+          vendor.paymentStatus === 'deposit_paid'
+            ? 'Vendor 70% deposit verified and booking secured'
+            : 'Vendor payment verified and profile confirmed';
+        res.status(200).json(new ApiResponse(200, formatVendorVerificationData(vendor, undefined, sessionId), msg));
         return;
       }
     }
@@ -277,11 +604,25 @@ const renderSuccessHtml = (data: {
   refCode: string;
   tierOrTicket: string;
   pricePaid?: number;
+  totalPackageAmount?: number;
+  balanceAmount?: number;
+  balanceDueDate?: string | null;
+  paymentStatus?: string;
   qrCode?: string;
   passUrl?: string;
   type: 'attendee' | 'vendor';
   websiteUrl: string;
 }): string => {
+  const isDepositOnly = data.paymentStatus === 'deposit_paid';
+  const headingTitle = isDepositOnly ? '70% Deposit Confirmed!' : 'Payment Successful!';
+  const headingSubtitle = isDepositOnly
+    ? `Your exhibitor booking is secured. Remaining 30% balance due by ${data.balanceDueDate || '14 Feb 2027'}.`
+    : 'Your official registration is confirmed and saved';
+  const statusDisplay = isDepositOnly
+    ? '70% Deposit Paid'
+    : 'Confirmed & Paid';
+  const statusColor = isDepositOnly ? '#f59e0b' : '#10b981';
+
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -450,8 +791,8 @@ const renderSuccessHtml = (data: {
     <div class="header">
       <div class="success-icon">✓</div>
       <div class="event-badge">African & Caribbean Wedding Show 2027</div>
-      <h1 class="title">Payment Successful!</h1>
-      <p class="subtitle">Your official registration is confirmed and saved</p>
+      <h1 class="title">${headingTitle}</h1>
+      <p class="subtitle">${headingSubtitle}</p>
     </div>
     <div class="body">
       <div class="details-box">
@@ -467,14 +808,24 @@ const renderSuccessHtml = (data: {
           <span class="detail-label">Registration</span>
           <span class="detail-value">${data.tierOrTicket}</span>
         </div>
+        ${data.totalPackageAmount !== undefined && isDepositOnly ? `
+        <div class="detail-row">
+          <span class="detail-label">Total Package</span>
+          <span class="detail-value">£${data.totalPackageAmount}</span>
+        </div>` : ''}
         ${data.pricePaid !== undefined ? `
         <div class="detail-row">
           <span class="detail-label">Amount Paid</span>
           <span class="detail-value">£${data.pricePaid}</span>
         </div>` : ''}
+        ${data.balanceAmount !== undefined && data.balanceAmount > 0 ? `
+        <div class="detail-row">
+          <span class="detail-label">Remaining 30% Balance</span>
+          <span class="detail-value" style="color: #f59e0b;">£${data.balanceAmount}</span>
+        </div>` : ''}
         <div class="detail-row">
           <span class="detail-label">Status</span>
-          <span class="detail-value" style="color: #10b981;">Confirmed & Paid</span>
+          <span class="detail-value" style="color: ${statusColor};">${statusDisplay}</span>
         </div>
       </div>
 
@@ -579,11 +930,11 @@ export const handlePaymentSuccess = asyncHandler(async (req: Request, res: Respo
   let attendee: IAttendee | null = null;
   let vendor: IVendor | null = null;
 
-  // 1. Check database by sessionId
+  // 1. Check database by sessionId (and auto-finalize mock/live balance session if needed)
   if (sessionId) {
-    attendee = await Attendee.findOne({ stripeSessionId: sessionId });
+    attendee = await resolveAttendeeFromSession(sessionId);
     if (!attendee) {
-      vendor = await Vendor.findOne({ stripeSessionId: sessionId });
+      vendor = await resolveVendorFromSession(sessionId);
     }
   }
 
@@ -603,6 +954,7 @@ export const handlePaymentSuccess = asyncHandler(async (req: Request, res: Respo
       if (stripeSession && stripeSession.payment_status === 'paid') {
         const regType = stripeSession.metadata?.type || type;
         const metaRefCode = stripeSession.metadata?.refCode || refCode;
+        const paymentStage = stripeSession.metadata?.paymentStage;
         const paymentIntentId =
           typeof stripeSession.payment_intent === 'string'
             ? stripeSession.payment_intent
@@ -611,8 +963,23 @@ export const handlePaymentSuccess = asyncHandler(async (req: Request, res: Respo
           ? stripeSession.amount_total / 100
           : undefined;
 
-        if (regType === 'vendor') {
+        if (regType === 'vendor_balance') {
+          vendor = await vendorService.finalizeVendorBalancePayment(
+            sessionId,
+            paymentIntentId,
+            amountPaid,
+            metaRefCode
+          );
+        } else if (regType === 'vendor') {
           vendor = await vendorService.finalizeVendorRegistration(
+            sessionId,
+            paymentIntentId,
+            amountPaid,
+            metaRefCode,
+            paymentStage
+          );
+        } else if (regType === 'attendee_balance') {
+          attendee = await attendeeService.finalizeAttendeeBalancePayment(
             sessionId,
             paymentIntentId,
             amountPaid,
@@ -623,7 +990,8 @@ export const handlePaymentSuccess = asyncHandler(async (req: Request, res: Respo
             sessionId,
             paymentIntentId,
             amountPaid,
-            metaRefCode
+            metaRefCode,
+            paymentStage
           );
         }
       }
@@ -635,44 +1003,24 @@ export const handlePaymentSuccess = asyncHandler(async (req: Request, res: Respo
   // 4. Return JSON if requested by API client
   if (req.xhr || req.headers.accept?.includes('application/json')) {
     if (attendee) {
-      res.status(200).json(
-        new ApiResponse(
-          200,
-          {
-            type: 'attendee',
-            refCode: attendee.refCode,
-            fullName: attendee.fullName,
-            ticketType: attendee.ticketType,
-            paymentStatus: attendee.paymentStatus,
-            fastTrackPass: attendee.fastTrackPass,
-            qrCode: attendee.qrCode,
-            publicPassUrl: attendee.publicPassUrl,
-            websiteUrl,
-          },
-          'Attendee payment verified and pass confirmed'
-        )
-      );
+      const msg =
+        attendee.paymentStatus === 'deposit_paid'
+          ? 'Attendee 70% deposit verified and pass reserved'
+          : 'Attendee payment verified and pass confirmed';
+      res
+        .status(200)
+        .json(new ApiResponse(200, formatAttendeeVerificationData(attendee, websiteUrl, sessionId), msg));
       return;
     }
 
     if (vendor) {
-      res.status(200).json(
-        new ApiResponse(
-          200,
-          {
-            type: 'vendor',
-            refCode: vendor.refCode,
-            businessName: vendor.businessName,
-            paymentTier: vendor.paymentTier,
-            paymentStatus: vendor.paymentStatus,
-            status: vendor.status,
-            qrCode: vendor.qrCode,
-            publicProfileUrl: vendor.publicProfileUrl,
-            websiteUrl,
-          },
-          'Vendor payment verified and profile confirmed'
-        )
-      );
+      const msg =
+        vendor.paymentStatus === 'deposit_paid'
+          ? 'Vendor 70% deposit verified and booking secured'
+          : 'Vendor payment verified and profile confirmed';
+      res
+        .status(200)
+        .json(new ApiResponse(200, formatVendorVerificationData(vendor, websiteUrl, sessionId), msg));
       return;
     }
   }
@@ -683,6 +1031,12 @@ export const handlePaymentSuccess = asyncHandler(async (req: Request, res: Respo
     refCode: attendee ? attendee.refCode : vendor ? vendor.refCode : refCode || 'ACWS-2027',
     tierOrTicket: attendee ? attendee.ticketType : vendor ? `${vendor.paymentTier} Booth` : 'ACWS 2027 Registration',
     pricePaid: attendee ? attendee.pricePaid : vendor ? vendor.pricePaid : undefined,
+    totalPackageAmount: vendor ? vendor.totalPackageAmount : undefined,
+    balanceAmount: vendor ? vendor.balanceAmount : undefined,
+    balanceDueDate: vendor?.balanceDueDate
+      ? vendor.balanceDueDate.toISOString().split('T')[0]
+      : null,
+    paymentStatus: attendee ? attendee.paymentStatus : vendor ? vendor.paymentStatus : undefined,
     qrCode: attendee?.qrCode || vendor?.qrCode,
     passUrl: attendee?.publicPassUrl || vendor?.publicProfileUrl,
     type: vendor ? 'vendor' : 'attendee',

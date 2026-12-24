@@ -1,4 +1,18 @@
 import Joi from 'joi';
+import {
+  isSupportedVendorPaymentOption,
+  normalizeVendorPaymentOption,
+} from '../../config/pricing';
+
+const validateAndNormalizePaymentOption = (value: any, helpers: Joi.CustomHelpers) => {
+  if (value === undefined || value === null || value === '') {
+    return 'full';
+  }
+  if (!isSupportedVendorPaymentOption(value)) {
+    return helpers.error('any.only');
+  }
+  return normalizeVendorPaymentOption(String(value));
+};
 
 export const createAttendeeSchema = Joi.object({
   fullName: Joi.string().trim().min(2).max(120).required().messages({
@@ -40,6 +54,26 @@ export const createAttendeeSchema = Joi.object({
   }),
   ticketPrice: Joi.string().trim().allow('', null).optional().default('£20'),
   clientPriceInPence: Joi.number().optional().allow(null),
+  fullPriceInPence: Joi.number().optional().allow(null),
+  paymentPercentage: Joi.number().optional().allow(null),
+  bookingRefCode: Joi.string().trim().uppercase().allow('', null).optional(),
+  refCode: Joi.string().trim().uppercase().allow('', null).optional(),
+  paymentOption: Joi.string()
+    .trim()
+    .allow('', null)
+    .custom(validateAndNormalizePaymentOption)
+    .optional()
+    .messages({
+      'any.only': 'Payment option must be full (100%), deposit_70 (70%), or balance_30 (30%)',
+    }),
+  paymentPlan: Joi.string()
+    .trim()
+    .allow('', null)
+    .custom(validateAndNormalizePaymentOption)
+    .optional()
+    .messages({
+      'any.only': 'Payment plan must be full (100%), deposit_70 (70%), or balance_30 (30%)',
+    }),
   privacyAcknowledged: Joi.boolean().valid(true).required().messages({
     'any.only': 'You must acknowledge the Privacy Notice to register',
   }),
@@ -69,7 +103,7 @@ export const batchAttendeesSchema = Joi.object({
         partnerName: Joi.string().trim().allow('', null).optional(),
         ticketType: Joi.string().default('General Admission'),
         pricePaid: Joi.number().min(0).optional().default(0),
-        paymentStatus: Joi.string().valid('paid', 'pending', 'failed', 'complimentary').default('paid'),
+        paymentStatus: Joi.string().valid('paid', 'deposit_paid', 'pending', 'failed', 'complimentary').default('paid'),
         weddingDate: Joi.string().allow('', null).optional(),
         fastTrackPass: Joi.boolean().default(false),
         checkedIn: Joi.boolean().default(false),

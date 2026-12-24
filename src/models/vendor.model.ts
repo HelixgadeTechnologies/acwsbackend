@@ -112,9 +112,34 @@ const vendorSchema = new Schema<IVendor>(
     },
     paymentStatus: {
       type: String,
-      enum: ['pending', 'paid', 'failed', 'exempt'],
+      enum: ['pending', 'deposit_paid', 'paid', 'failed', 'exempt'],
       default: 'pending',
       index: true,
+    },
+    paymentPlan: {
+      type: String,
+      enum: ['full', 'deposit_70'],
+      default: 'full',
+      index: true,
+    },
+    totalPackageAmount: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+    depositAmount: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+    balanceAmount: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+    balanceDueDate: {
+      type: Date,
+      default: null,
     },
     pricePaid: {
       type: Number,
@@ -134,6 +159,36 @@ const vendorSchema = new Schema<IVendor>(
     },
     paidAt: {
       type: Date,
+      default: null,
+    },
+    depositPaidAt: {
+      type: Date,
+      default: null,
+    },
+    depositStripeSessionId: {
+      type: String,
+      trim: true,
+      index: true,
+      default: null,
+    },
+    depositPaymentIntentId: {
+      type: String,
+      trim: true,
+      default: null,
+    },
+    balancePaidAt: {
+      type: Date,
+      default: null,
+    },
+    balanceStripeSessionId: {
+      type: String,
+      trim: true,
+      index: true,
+      default: null,
+    },
+    balancePaymentIntentId: {
+      type: String,
+      trim: true,
       default: null,
     },
     privacyAcknowledged: {

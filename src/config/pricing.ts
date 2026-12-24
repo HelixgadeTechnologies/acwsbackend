@@ -1,4 +1,7 @@
-import { PaymentTier } from '../interfaces/vendor.interface';
+import { PaymentTier, VendorPaymentOption } from '../interfaces/vendor.interface';
+
+export const VENDOR_DEPOSIT_RATE = 0.7;
+export const VENDOR_BALANCE_DUE_DATE = '2027-02-14';
 
 export interface TicketPricingResult {
   key: string;
@@ -14,6 +17,35 @@ export interface VendorPricingResult {
   priceInPounds: number;
   amountInPence: number;
   tierLabel: string;
+}
+
+export interface VendorPaymentSplit {
+  tier: PaymentTier;
+  tierLabel: string;
+  totalInPounds: number;
+  totalInPence: number;
+  depositPercentage: number;
+  depositInPounds: number;
+  depositInPence: number;
+  balancePercentage: number;
+  balanceInPounds: number;
+  balanceInPence: number;
+  balanceDueDate: string;
+}
+
+export interface AttendeePaymentSplit {
+  key: string;
+  ticketLabel: string;
+  fastTrackPass: boolean;
+  totalInPounds: number;
+  totalInPence: number;
+  depositPercentage: number;
+  depositInPounds: number;
+  depositInPence: number;
+  balancePercentage: number;
+  balanceInPounds: number;
+  balanceInPence: number;
+  balanceDueDate: string;
 }
 
 export const ATTENDEE_TICKETS = {
@@ -74,6 +106,30 @@ export const getAttendeeTicketPricing = (ticketType: string = ''): TicketPricing
   // Default to General Admission
   return {
     ...ATTENDEE_TICKETS.general,
+  };
+};
+
+/**
+ * Computes exact 70% deposit / 100% full / 30% remaining balance split for an attendee ticket.
+ */
+export const getAttendeePaymentSplit = (ticketType: string = ''): AttendeePaymentSplit => {
+  const base = getAttendeeTicketPricing(ticketType);
+  const depositInPence = Math.round(base.amountInPence * VENDOR_DEPOSIT_RATE);
+  const balanceInPence = base.amountInPence - depositInPence;
+
+  return {
+    key: base.key,
+    ticketLabel: base.ticketLabel,
+    fastTrackPass: base.fastTrackPass,
+    totalInPounds: base.priceInPounds,
+    totalInPence: base.amountInPence,
+    depositPercentage: 70,
+    depositInPounds: Number((depositInPence / 100).toFixed(2)),
+    depositInPence,
+    balancePercentage: 30,
+    balanceInPounds: Number((balanceInPence / 100).toFixed(2)),
+    balanceInPence,
+    balanceDueDate: VENDOR_BALANCE_DUE_DATE,
   };
 };
 
@@ -153,41 +209,163 @@ export const getVendorTierPricing = (tierInput: string = 'standard'): VendorPric
   };
 };
 
+const PAYMENT_OPTION_ALIAS_MAP: Record<string, VendorPaymentOption> = {
+  full: 'full',
+  full_100: 'full',
+  full100: 'full',
+  '100': 'full',
+  '100%': 'full',
+  deposit: 'deposit_70',
+  deposit_70: 'deposit_70',
+  deposit70: 'deposit_70',
+  '70': 'deposit_70',
+  '70%': 'deposit_70',
+  partial: 'deposit_70',
+  balance: 'balance_30',
+  balance_30: 'balance_30',
+  balance30: 'balance_30',
+  '30': 'balance_30',
+  '30%': 'balance_30',
+  remaining: 'balance_30',
+};
+
+/**
+ * Checks if a raw string matches a supported vendor payment option alias.
+ */
+export const isSupportedVendorPaymentOption = (input: unknown): boolean => {
+  if (input === undefined || input === null || input === '') return true;
+  if (typeof input !== 'string') return false;
+  return Boolean(PAYMENT_OPTION_ALIAS_MAP[input.toLowerCase().trim()]);
+};
+
+/**
+ * Normalizes flexible payment option aliases ('70%', 'deposit_70', 'full', '30%', 'balance_30').
+ */
+export const normalizeVendorPaymentOption = (
+  input?: string | null
+): VendorPaymentOption => {
+  if (!input || typeof input !== 'string') return 'full';
+  const normalized = input.toLowerCase().trim();
+  return PAYMENT_OPTION_ALIAS_MAP[normalized] || 'full';
+};
+
+/**
+ * Computes exact 70% deposit / 100% full / 30% remaining balance split for a vendor tier.
+ */
+export const getVendorPaymentSplit = (tierInput: string = 'standard'): VendorPaymentSplit => {
+  const base = getVendorTierPricing(tierInput);
+  const depositInPence = Math.round(base.amountInPence * VENDOR_DEPOSIT_RATE);
+  const balanceInPence = base.amountInPence - depositInPence;
+
+  return {
+    tier: base.tier,
+    tierLabel: base.tierLabel,
+    totalInPounds: base.priceInPounds,
+    totalInPence: base.amountInPence,
+    depositPercentage: 70,
+    depositInPounds: Number((depositInPence / 100).toFixed(2)),
+    depositInPence,
+    balancePercentage: 30,
+    balanceInPounds: Number((balanceInPence / 100).toFixed(2)),
+    balanceInPence,
+    balanceDueDate: VENDOR_BALANCE_DUE_DATE,
+  };
+};
+
 const buildVendorPublicEntry = (key: string, tier: PaymentTier) => {
-  const config = VENDOR_TIER_PRICING[tier];
+  const split = getVendorPaymentSplit(tier);
   return {
     key,
     tier,
-    label: config.label,
-    priceInPounds: config.priceInPounds,
-    amountInPence: config.priceInPounds * 100,
+    label: split.tierLabel,
+    priceInPounds: split.totalInPounds,
+    amountInPence: split.totalInPence,
+    depositPercentage: split.depositPercentage,
+    depositInPounds: split.depositInPounds,
+    depositAmountInPence: split.depositInPence,
+    balancePercentage: split.balancePercentage,
+    balanceInPounds: split.balanceInPounds,
+    balanceAmountInPence: split.balanceInPence,
+    balanceDueDate: split.balanceDueDate,
+    paymentOptions: [
+      {
+        key: 'deposit_70',
+        label: '70% Deposit',
+        amountInPounds: split.depositInPounds,
+        amountInPence: split.depositInPence,
+        remainingBalanceInPounds: split.balanceInPounds,
+        balanceDueDate: split.balanceDueDate,
+      },
+      {
+        key: 'full',
+        label: '100% Full Payment',
+        amountInPounds: split.totalInPounds,
+        amountInPence: split.totalInPence,
+        remainingBalanceInPounds: 0,
+        balanceDueDate: null,
+      },
+      {
+        key: 'balance_30',
+        label: '30% Remaining Balance',
+        amountInPounds: split.balanceInPounds,
+        amountInPence: split.balanceInPence,
+        remainingBalanceInPounds: 0,
+        balanceDueDate: split.balanceDueDate,
+      },
+    ],
+  };
+};
+
+const buildAttendeePublicEntry = (key: 'general' | 'couple' | 'vip') => {
+  const split = getAttendeePaymentSplit(key);
+  return {
+    key,
+    label: split.ticketLabel,
+    priceInPounds: split.totalInPounds,
+    amountInPence: split.totalInPence,
+    fastTrackPass: split.fastTrackPass,
+    depositPercentage: split.depositPercentage,
+    depositInPounds: split.depositInPounds,
+    depositAmountInPence: split.depositInPence,
+    balancePercentage: split.balancePercentage,
+    balanceInPounds: split.balanceInPounds,
+    balanceAmountInPence: split.balanceInPence,
+    balanceDueDate: split.balanceDueDate,
+    paymentOptions: [
+      {
+        key: 'deposit_70',
+        label: '70% Deposit',
+        amountInPounds: split.depositInPounds,
+        amountInPence: split.depositInPence,
+        remainingBalanceInPounds: split.balanceInPounds,
+        balanceDueDate: split.balanceDueDate,
+      },
+      {
+        key: 'full',
+        label: '100% Full Payment',
+        amountInPounds: split.totalInPounds,
+        amountInPence: split.totalInPence,
+        remainingBalanceInPounds: 0,
+        balanceDueDate: null,
+      },
+      {
+        key: 'balance_30',
+        label: '30% Remaining Balance',
+        amountInPounds: split.balanceInPounds,
+        amountInPence: split.balanceInPence,
+        remainingBalanceInPounds: 0,
+        balanceDueDate: split.balanceDueDate,
+      },
+    ],
   };
 };
 
 export const getPublicPricing = () => {
   return {
     attendee: {
-      general: {
-        key: 'general',
-        label: ATTENDEE_TICKETS.general.ticketLabel,
-        priceInPounds: ATTENDEE_TICKETS.general.priceInPounds,
-        amountInPence: ATTENDEE_TICKETS.general.amountInPence,
-        fastTrackPass: ATTENDEE_TICKETS.general.fastTrackPass,
-      },
-      couple: {
-        key: 'couple',
-        label: ATTENDEE_TICKETS.couple.ticketLabel,
-        priceInPounds: ATTENDEE_TICKETS.couple.priceInPounds,
-        amountInPence: ATTENDEE_TICKETS.couple.amountInPence,
-        fastTrackPass: ATTENDEE_TICKETS.couple.fastTrackPass,
-      },
-      vip: {
-        key: 'vip',
-        label: ATTENDEE_TICKETS.vip.ticketLabel,
-        priceInPounds: ATTENDEE_TICKETS.vip.priceInPounds,
-        amountInPence: ATTENDEE_TICKETS.vip.amountInPence,
-        fastTrackPass: ATTENDEE_TICKETS.vip.fastTrackPass,
-      },
+      general: buildAttendeePublicEntry('general'),
+      couple: buildAttendeePublicEntry('couple'),
+      vip: buildAttendeePublicEntry('vip'),
     },
     vendor: {
       runway: buildVendorPublicEntry('runway', 'catwalk'),

@@ -165,7 +165,8 @@
           { "name": "search", "in": "query", "schema": { "type": "string" } },
           { "name": "status", "in": "query", "schema": { "type": "string", "enum": ["pending", "approved", "waitlisted", "rejected"] } },
           { "name": "category", "in": "query", "schema": { "type": "string" } },
-          { "name": "paymentTier", "in": "query", "schema": { "type": "string", "enum": ["standard", "premium", "catwalk", "executive"] } }
+          { "name": "paymentTier", "in": "query", "schema": { "type": "string", "enum": ["standard", "premium", "catwalk", "executive"] } },
+          { "name": "paymentStatus", "in": "query", "schema": { "type": "string", "enum": ["pending", "deposit_paid", "paid", "failed", "exempt"] } }
         ],
         "responses": {
           "200": {
@@ -406,6 +407,11 @@
                       "properties": {
                         "vendor": { "$ref": "#/components/schemas/Vendor" },
                         "refCode": { "type": "string", "example": "ACWS-2027-VND-8X4K2" },
+                        "paymentPlan": { "type": "string", "enum": ["full", "deposit_70"], "example": "deposit_70" },
+                        "totalPackageAmount": { "type": "number", "example": 400 },
+                        "amountDueNow": { "type": "number", "example": 280 },
+                        "remainingBalance": { "type": "number", "example": 120 },
+                        "balanceDueDate": { "type": "string", "nullable": true, "example": "2027-02-14" },
                         "qrCode": { "type": "string", "example": "data:image/png;base64,..." },
                         "publicProfileUrl": { "type": "string" },
                         "checkoutUrl": { "type": "string", "nullable": true, "example": "https://checkout.stripe.com/c/pay/cs_test_..." },
@@ -627,6 +633,62 @@
         }
       }
     },
+    "/tickets/prices": {
+      "get": {
+        "tags": ["Payments"],
+        "summary": "Get authoritative attendee ticket and vendor package pricing (with 70%/30% split)",
+        "description": "Returns authoritative GBP and pence pricing for all attendee tickets and vendor exhibition tiers including 70% deposit and 30% remaining balance amounts.",
+        "responses": {
+          "200": {
+            "description": "Pricing table retrieved successfully"
+          }
+        }
+      }
+    },
+    "/payments/vendor-balance/lookup": {
+      "post": {
+        "tags": ["Payments"],
+        "summary": "Look up remaining 30% balance for an existing exhibitor booking",
+        "description": "Verifies whether an existing exhibitor booking has an outstanding 30% remaining balance after a 70% deposit.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VendorBalanceRequestInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Balance summary returned" },
+          "404": { "description": "Matching exhibitor booking not found" }
+        }
+      }
+    },
+    "/payments/vendor-balance/checkout": {
+      "post": {
+        "tags": ["Payments"],
+        "summary": "Initiate Stripe Checkout for remaining 30% vendor balance",
+        "description": "Creates a Stripe Checkout Session for the exact remaining 30% balance of a vendor booking whose paymentStatus is deposit_paid.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VendorBalanceRequestInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Balance checkout URL created" },
+          "400": { "description": "Booking has not completed 70% deposit" },
+          "404": { "description": "Matching exhibitor booking not found" },
+          "409": { "description": "Booking is already paid in full" }
+        }
+      }
+    },
     "/payments/verify-session/{sessionId}": {
       "get": {
         "tags": ["Payments"],
@@ -793,11 +855,18 @@
           "instagram": { "type": "string", "example": "@royalelegance_uk" },
           "baseLocation": { "type": "string", "example": "London, Greater London" },
           "paymentTier": { "type": "string", "enum": ["standard", "premium", "catwalk", "executive"], "example": "premium" },
-          "paymentStatus": { "type": "string", "enum": ["pending", "paid", "failed", "exempt"], "example": "paid" },
-          "pricePaid": { "type": "number", "example": 450 },
+          "paymentStatus": { "type": "string", "enum": ["pending", "deposit_paid", "paid", "failed", "exempt"], "example": "deposit_paid" },
+          "paymentPlan": { "type": "string", "enum": ["full", "deposit_70"], "example": "deposit_70" },
+          "totalPackageAmount": { "type": "number", "example": 700 },
+          "depositAmount": { "type": "number", "example": 490 },
+          "balanceAmount": { "type": "number", "example": 210 },
+          "balanceDueDate": { "type": "string", "format": "date-time", "nullable": true },
+          "pricePaid": { "type": "number", "example": 490 },
           "stripeSessionId": { "type": "string", "nullable": true },
           "stripePaymentIntentId": { "type": "string", "nullable": true },
           "paidAt": { "type": "string", "format": "date-time", "nullable": true },
+          "depositPaidAt": { "type": "string", "format": "date-time", "nullable": true },
+          "balancePaidAt": { "type": "string", "format": "date-time", "nullable": true },
           "status": { "type": "string", "enum": ["pending", "approved", "waitlisted", "rejected"], "example": "pending" },
           "weddingVolume": { "type": "string", "example": "25-40/yr" },
           "typicalSpend": { "type": "string", "example": "£6,000+" },
@@ -827,10 +896,19 @@
           "instagram": { "type": "string", "example": "@royalelegance_uk" },
           "baseLocation": { "type": "string", "example": "London, Greater London" },
           "paymentTier": { "type": "string", "enum": ["standard", "premium", "catwalk", "executive"], "example": "premium" },
+          "paymentOption": { "type": "string", "enum": ["full", "deposit_70"], "default": "full", "example": "deposit_70" },
           "weddingVolume": { "type": "string", "example": "25-40/yr" },
           "typicalSpend": { "type": "string", "example": "£6,000+" },
           "serviceAreas": { "type": "array", "items": { "type": "string" } },
           "marketsServed": { "type": "array", "items": { "type": "string" } }
+        }
+      },
+      "VendorBalanceRequestInput": {
+        "type": "object",
+        "properties": {
+          "refCode": { "type": "string", "example": "ACWS-2027-VND-8X4K2" },
+          "email": { "type": "string", "format": "email", "example": "amara@royalelegance.co.uk" },
+          "frontendUrl": { "type": "string", "example": "https://acwsevents.com" }
         }
       },
       "UpdateVendorStatusInput": {
@@ -856,7 +934,10 @@
               "catwalk": { "type": "integer", "example": 8 },
               "premium": { "type": "integer", "example": 18 },
               "standard": { "type": "integer", "example": 28 },
-              "executive": { "type": "integer", "example": 0 }
+              "executive": { "type": "integer", "example": 0 },
+              "depositPaidCount": { "type": "integer", "example": 5 },
+              "paidInFullCount": { "type": "integer", "example": 23 },
+              "totalOutstandingBalance": { "type": "number", "example": 690 }
             }
           }
         }
