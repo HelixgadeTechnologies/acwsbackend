@@ -65,7 +65,9 @@ export const buildPublicProfileUrl = (refCode: string): string => {
 export const registerVendor = async (
   data: CreateVendorInput
 ): Promise<VendorRegistrationResult> => {
-  const paymentOption = normalizeVendorPaymentOption(data.paymentOption || data.paymentPlan);
+  const paymentOption = normalizeVendorPaymentOption(
+    data.paymentOption || data.paymentPlan || data.paymentPercentage
+  );
 
   if (paymentOption === 'balance_30') {
     const balanceResult = await initiateVendorBalancePayment({

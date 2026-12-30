@@ -63,7 +63,9 @@ export const buildPublicPassUrl = (refCode: string): string => {
 export const registerAttendee = async (
   data: CreateAttendeeInput
 ): Promise<AttendeeRegistrationResult> => {
-  const paymentOption = normalizeVendorPaymentOption(data.paymentOption || data.paymentPlan);
+  const paymentOption = normalizeVendorPaymentOption(
+    data.paymentOption || data.paymentPlan || data.paymentPercentage
+  );
 
   if (paymentOption === 'balance_30') {
     const balanceResult = await initiateAttendeeBalancePayment({
@@ -354,9 +356,16 @@ const findAttendeeForBalance = async (
     return attendee;
   }
 
-  attendee = cleanRef
-    ? await Attendee.findOne({ refCode: cleanRef })
-    : await Attendee.findOne({ email: cleanEmail }).sort('-registeredAt');
+  if (cleanRef) {
+    attendee = await Attendee.findOne({ refCode: cleanRef });
+  } else {
+    attendee =
+      (await Attendee.findOne({
+        email: cleanEmail,
+        paymentStatus: 'deposit_paid',
+      }).sort('-registeredAt')) ||
+      (await Attendee.findOne({ email: cleanEmail }).sort('-registeredAt'));
+  }
 
   if (!attendee) {
     throw new ApiError(

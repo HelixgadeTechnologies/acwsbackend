@@ -242,10 +242,10 @@ export const isSupportedVendorPaymentOption = (input: unknown): boolean => {
  * Normalizes flexible payment option aliases ('70%', 'deposit_70', 'full', '30%', 'balance_30').
  */
 export const normalizeVendorPaymentOption = (
-  input?: string | null
+  input?: string | number | null
 ): VendorPaymentOption => {
-  if (!input || typeof input !== 'string') return 'full';
-  const normalized = input.toLowerCase().trim();
+  if (input === undefined || input === null || input === '') return 'full';
+  const normalized = String(input).toLowerCase().trim();
   return PAYMENT_OPTION_ALIAS_MAP[normalized] || 'full';
 };
 

@@ -12,7 +12,7 @@ import PendingRegistration from '../models/pendingRegistration.model';
 import asyncHandler from '../utils/asyncHandler';
 import ApiResponse from '../utils/ApiResponse';
 import ApiError from '../utils/ApiError';
-import { resolveFrontendUrl } from '../utils/url.util';
+import { buildPayBalanceUrl, resolveFrontendUrl } from '../utils/url.util';
 import logger from '../utils/logger';
 
 /**
@@ -179,6 +179,10 @@ const formatAttendeeVerificationData = (
       : null,
     qrCode: attendee.qrCode,
     publicPassUrl: attendee.publicPassUrl,
+    payBalanceUrl:
+      attendee.paymentStatus === 'deposit_paid' && (attendee.balanceAmount || 0) > 0
+        ? buildPayBalanceUrl(websiteUrl, 'attendee')
+        : null,
     ...(websiteUrl ? { websiteUrl } : {}),
   };
 };
@@ -277,6 +281,10 @@ const formatVendorVerificationData = (
       : null,
     qrCode: vendor.qrCode,
     publicProfileUrl: vendor.publicProfileUrl,
+    payBalanceUrl:
+      vendor.paymentStatus === 'deposit_paid' && (vendor.balanceAmount || 0) > 0
+        ? buildPayBalanceUrl(websiteUrl, 'vendor')
+        : null,
     ...(websiteUrl ? { websiteUrl } : {}),
   };
 };
@@ -414,6 +422,55 @@ const inferBalanceContext = (context?: string, refCode?: string): 'vendor' | 'at
   return null;
 };
 
+const resolveUninferredBalanceBooking = async (
+  refCode?: string,
+  email?: string
+): Promise<{
+  context: 'vendor' | 'attendee';
+  summary: vendorService.VendorBalanceSummary | attendeeService.AttendeeBalanceSummary;
+  otherPayableBooking?: { context: 'vendor' | 'attendee' } & (
+    | vendorService.VendorBalanceSummary
+    | attendeeService.AttendeeBalanceSummary
+  );
+}> => {
+  const [vendorRes, attendeeRes] = await Promise.allSettled([
+    vendorService.lookupVendorBalance(refCode, email),
+    attendeeService.lookupAttendeeBalance(refCode, email),
+  ]);
+
+  const vendorSummary = vendorRes.status === 'fulfilled' ? vendorRes.value : null;
+  const attendeeSummary = attendeeRes.status === 'fulfilled' ? attendeeRes.value : null;
+
+  if (vendorSummary?.canPayBalance) {
+    return {
+      context: 'vendor',
+      summary: vendorSummary,
+      ...(attendeeSummary?.canPayBalance
+        ? { otherPayableBooking: { context: 'attendee', ...attendeeSummary } }
+        : {}),
+    };
+  }
+
+  if (attendeeSummary?.canPayBalance) {
+    return {
+      context: 'attendee',
+      summary: attendeeSummary,
+    };
+  }
+
+  if (vendorSummary) {
+    return { context: 'vendor', summary: vendorSummary };
+  }
+
+  if (attendeeSummary) {
+    return { context: 'attendee', summary: attendeeSummary };
+  }
+
+  const vendorErr = vendorRes.status === 'rejected' ? vendorRes.reason : null;
+  const attendeeErr = attendeeRes.status === 'rejected' ? attendeeRes.reason : null;
+  throw vendorErr || attendeeErr;
+};
+
 /**
  * POST /api/v1/payments/balance/lookup
  * Unified 30% balance lookup supporting both vendor and attendee bookings
@@ -434,15 +491,40 @@ export const lookupBalance = asyncHandler(
       return;
     }
 
-    try {
-      const summary = await vendorService.lookupVendorBalance(refCode, email);
-      res.status(200).json(new ApiResponse(200, { context: 'vendor', ...summary }, 'Balance details retrieved'));
-    } catch {
-      const summary = await attendeeService.lookupAttendeeBalance(refCode, email);
-      res.status(200).json(new ApiResponse(200, { context: 'attendee', ...summary }, 'Balance details retrieved'));
-    }
+    const resolved = await resolveUninferredBalanceBooking(refCode, email);
+    res.status(200).json(
+      new ApiResponse(
+        200,
+        {
+          context: resolved.context,
+          ...resolved.summary,
+          ...(resolved.otherPayableBooking
+            ? { otherPayableBooking: resolved.otherPayableBooking }
+            : {}),
+        },
+        'Balance details retrieved'
+      )
+    );
   }
 );
+
+const dispatchBalanceCheckout = async (
+  context: 'vendor' | 'attendee',
+  refCode: string | undefined,
+  email: string | undefined,
+  frontendUrl: string
+) => {
+  const result =
+    context === 'vendor'
+      ? await vendorService.initiateVendorBalancePayment({ refCode, email, frontendUrl })
+      : await attendeeService.initiateAttendeeBalancePayment({ refCode, email, frontendUrl });
+
+  return new ApiResponse(
+    200,
+    { context, ...result },
+    `30% balance checkout initiated (£${result.balanceAmount})`
+  );
+};
 
 /**
  * POST /api/v1/payments/balance/checkout
@@ -454,24 +536,20 @@ export const createBalanceCheckout = asyncHandler(
     const frontendUrl = resolveFrontendUrl(req);
     const inferred = inferBalanceContext(context, refCode);
 
-    if (inferred === 'vendor') {
-      const result = await vendorService.initiateVendorBalancePayment({ refCode, email, frontendUrl });
-      res.status(200).json(new ApiResponse(200, { context: 'vendor', ...result }, `30% balance checkout initiated (£${result.balanceAmount})`));
-      return;
-    }
-    if (inferred === 'attendee') {
-      const result = await attendeeService.initiateAttendeeBalancePayment({ refCode, email, frontendUrl });
-      res.status(200).json(new ApiResponse(200, { context: 'attendee', ...result }, `30% balance checkout initiated (£${result.balanceAmount})`));
+    if (inferred) {
+      const response = await dispatchBalanceCheckout(inferred, refCode, email, frontendUrl);
+      res.status(200).json(response);
       return;
     }
 
-    try {
-      const result = await vendorService.initiateVendorBalancePayment({ refCode, email, frontendUrl });
-      res.status(200).json(new ApiResponse(200, { context: 'vendor', ...result }, `30% balance checkout initiated (£${result.balanceAmount})`));
-    } catch {
-      const result = await attendeeService.initiateAttendeeBalancePayment({ refCode, email, frontendUrl });
-      res.status(200).json(new ApiResponse(200, { context: 'attendee', ...result }, `30% balance checkout initiated (£${result.balanceAmount})`));
-    }
+    const resolved = await resolveUninferredBalanceBooking(refCode, email);
+    const response = await dispatchBalanceCheckout(
+      resolved.context,
+      resolved.summary.refCode,
+      email,
+      frontendUrl
+    );
+    res.status(200).json(response);
   }
 );
 
@@ -610,14 +688,19 @@ const renderSuccessHtml = (data: {
   paymentStatus?: string;
   qrCode?: string;
   passUrl?: string;
+  payBalanceUrl?: string | null;
   type: 'attendee' | 'vendor';
   websiteUrl: string;
 }): string => {
   const isDepositOnly = data.paymentStatus === 'deposit_paid';
+  const dueText = data.balanceDueDate || '14 Feb 2027';
   const headingTitle = isDepositOnly ? '70% Deposit Confirmed!' : 'Payment Successful!';
   const headingSubtitle = isDepositOnly
-    ? `Your exhibitor booking is secured. Remaining 30% balance due by ${data.balanceDueDate || '14 Feb 2027'}.`
+    ? data.type === 'vendor'
+      ? `Your exhibitor booking is secured. Remaining 30% balance due by ${dueText}.`
+      : `Your 70% ticket deposit is confirmed. Remaining 30% balance due by ${dueText}.`
     : 'Your official registration is confirmed and saved';
+  const totalLabel = data.type === 'vendor' ? 'Total Package' : 'Total Ticket';
   const statusDisplay = isDepositOnly
     ? '70% Deposit Paid'
     : 'Confirmed & Paid';
@@ -810,7 +893,7 @@ const renderSuccessHtml = (data: {
         </div>
         ${data.totalPackageAmount !== undefined && isDepositOnly ? `
         <div class="detail-row">
-          <span class="detail-label">Total Package</span>
+          <span class="detail-label">${totalLabel}</span>
           <span class="detail-value">£${data.totalPackageAmount}</span>
         </div>` : ''}
         ${data.pricePaid !== undefined ? `
@@ -829,13 +912,20 @@ const renderSuccessHtml = (data: {
         </div>
       </div>
 
+      ${isDepositOnly && data.balanceAmount && data.balanceAmount > 0 && data.payBalanceUrl ? `
+      <div style="background: rgba(245, 158, 11, 0.1); border: 1px solid rgba(245, 158, 11, 0.35); border-radius: 12px; padding: 12px 14px; margin-bottom: 18px; font-size: 12px; line-height: 1.55; color: #fde68a; text-align: left;">
+        <strong>How to pay your remaining 30% (£${data.balanceAmount}):</strong><br/>
+        Click the balance button below now, or return later to <span style="color:#fff; word-break:break-all;">${data.payBalanceUrl}</span> with your reference (<strong>${data.refCode}</strong>) or registered email before <strong>${dueText}</strong>.
+      </div>` : ''}
+
       ${data.qrCode ? `
       <div class="qr-container">
         <img src="${data.qrCode}" alt="Admission QR Code" />
       </div>` : ''}
 
       <div class="btn-group">
-        ${data.passUrl ? `<a href="${data.passUrl}" class="btn btn-primary" target="_blank">View Digital Pass</a>` : ''}
+        ${isDepositOnly && data.balanceAmount && data.balanceAmount > 0 && data.payBalanceUrl ? `<a href="${data.payBalanceUrl}" class="btn btn-primary">Pay Remaining 30% Balance (£${data.balanceAmount})</a>` : ''}
+        ${data.passUrl ? `<a href="${data.passUrl}" class="btn ${isDepositOnly && data.balanceAmount && data.balanceAmount > 0 ? 'btn-secondary' : 'btn-primary'}" target="_blank">View Digital Pass</a>` : ''}
         <button onclick="window.print()" class="btn btn-secondary">Print / Save Pass</button>
         <a href="${data.websiteUrl}" class="btn btn-secondary">Return to ACWS Events Website</a>
       </div>
@@ -1026,20 +1116,33 @@ export const handlePaymentSuccess = asyncHandler(async (req: Request, res: Respo
   }
 
   // 5. Render responsive HTML Success & Pass Screen
+  const activeType: 'attendee' | 'vendor' = vendor ? 'vendor' : 'attendee';
+  const activeRecord = vendor || attendee;
+  const activeBalanceDueDate = activeRecord?.balanceDueDate
+    ? activeRecord.balanceDueDate.toISOString().split('T')[0]
+    : null;
+  const activeBalanceAmount = activeRecord?.balanceAmount;
+
   const html = renderSuccessHtml({
     name: attendee ? attendee.fullName : vendor ? vendor.businessName : 'Valued Guest',
     refCode: attendee ? attendee.refCode : vendor ? vendor.refCode : refCode || 'ACWS-2027',
     tierOrTicket: attendee ? attendee.ticketType : vendor ? `${vendor.paymentTier} Booth` : 'ACWS 2027 Registration',
     pricePaid: attendee ? attendee.pricePaid : vendor ? vendor.pricePaid : undefined,
-    totalPackageAmount: vendor ? vendor.totalPackageAmount : undefined,
-    balanceAmount: vendor ? vendor.balanceAmount : undefined,
-    balanceDueDate: vendor?.balanceDueDate
-      ? vendor.balanceDueDate.toISOString().split('T')[0]
-      : null,
-    paymentStatus: attendee ? attendee.paymentStatus : vendor ? vendor.paymentStatus : undefined,
-    qrCode: attendee?.qrCode || vendor?.qrCode,
+    totalPackageAmount: vendor
+      ? vendor.totalPackageAmount
+      : attendee
+      ? attendee.totalTicketAmount
+      : undefined,
+    balanceAmount: activeBalanceAmount,
+    balanceDueDate: activeBalanceDueDate,
+    paymentStatus: activeRecord?.paymentStatus,
+    qrCode: activeRecord?.qrCode,
     passUrl: attendee?.publicPassUrl || vendor?.publicProfileUrl,
-    type: vendor ? 'vendor' : 'attendee',
+    payBalanceUrl:
+      activeRecord?.paymentStatus === 'deposit_paid' && (activeBalanceAmount || 0) > 0
+        ? buildPayBalanceUrl(websiteUrl, activeType)
+        : null,
+    type: activeType,
     websiteUrl,
   });
 

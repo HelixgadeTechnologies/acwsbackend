@@ -49,3 +49,16 @@ export const resolveFrontendUrl = (req: Request): string => {
   return env.frontendUrl || 'http://acwsevents.com';
 };
 
+/**
+ * Builds the direct frontend URL where a user can pay their remaining 30% deposit balance.
+ */
+export const buildPayBalanceUrl = (
+  websiteUrl: string | undefined,
+  type: 'attendee' | 'vendor'
+): string => {
+  const base = (websiteUrl || env.frontendUrl || 'http://acwsevents.com').replace(/\/$/, '');
+  return type === 'vendor'
+    ? `${base}/exhibitor-registration?balance=1`
+    : `${base}/attendee-registration?balance=1`;
+};
+

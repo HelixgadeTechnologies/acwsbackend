@@ -3,7 +3,7 @@ import * as vendorService from '../services/vendor.service';
 import asyncHandler from '../utils/asyncHandler';
 import ApiResponse from '../utils/ApiResponse';
 import { extractDeviceInfo } from '../utils/device.util';
-import { resolveFrontendUrl } from '../utils/url.util';
+import { buildPayBalanceUrl, resolveFrontendUrl } from '../utils/url.util';
 import { recordScanEvent } from '../services/scanLog.service';
 
 /**
@@ -36,6 +36,10 @@ export const register = asyncHandler(async (req: Request, res: Response): Promis
         amountDueNow: result.amountDueNow,
         remainingBalance: result.remainingBalance,
         balanceDueDate: result.balanceDueDate,
+        payBalanceUrl:
+          result.paymentPlan === 'deposit_70'
+            ? buildPayBalanceUrl(frontendUrl, 'vendor')
+            : null,
         qrCode: result.qrCode,
         publicProfileUrl: result.publicProfileUrl,
         checkoutUrl: result.checkoutUrl,

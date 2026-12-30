@@ -128,8 +128,10 @@ async function runTests() {
   assert.strictEqual(validAttDeposit.value.paymentOption, 'deposit_70');
 
   assert.strictEqual(normalizeVendorPaymentOption('70%'), 'deposit_70');
+  assert.strictEqual(normalizeVendorPaymentOption(70), 'deposit_70');
   assert.strictEqual(normalizeVendorPaymentOption('full'), 'full');
   assert.strictEqual(normalizeVendorPaymentOption('30%'), 'balance_30');
+  assert.strictEqual(normalizeVendorPaymentOption(30), 'balance_30');
   assert.strictEqual(isSupportedVendorPaymentOption('deposit_70'), true);
   assert.strictEqual(isSupportedVendorPaymentOption('50%'), false);
   console.log('✓ Vendor Tier Pricing and 70%/30% split calculations passed.');
@@ -262,7 +264,7 @@ async function runTests() {
 
   // Test 9: Frontend URL Resolution
   console.log('Testing Frontend URL Resolution...');
-  const { resolveFrontendUrl } = require('../utils/url.util');
+  const { buildPayBalanceUrl, resolveFrontendUrl } = require('../utils/url.util');
   const mockReqFromWebsite: any = {
     get: (header: string) => header.toLowerCase() === 'origin' ? 'http://acwsevents.com' : undefined,
     body: {},
@@ -273,6 +275,14 @@ async function runTests() {
     body: { frontendUrl: 'https://acwsevents.com' },
   };
   assert.strictEqual(resolveFrontendUrl(mockReqWithCustomBody), 'https://acwsevents.com');
+  assert.strictEqual(
+    buildPayBalanceUrl('https://acwsevents.com', 'vendor'),
+    'https://acwsevents.com/exhibitor-registration?balance=1'
+  );
+  assert.strictEqual(
+    buildPayBalanceUrl('https://acwsevents.com', 'attendee'),
+    'https://acwsevents.com/attendee-registration?balance=1'
+  );
   console.log('✓ Frontend URL resolution correctly detects website origin and body override.');
 
   // Test 10: Vendor 70% / Full / 30% Balance Schemas & Functions
