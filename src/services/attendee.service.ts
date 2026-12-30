@@ -153,16 +153,22 @@ export const registerAttendee = async (
     expiresAt,
   });
 
-  const sessionResult = await stripeService.createAttendeeCheckoutSession({
-    email: data.email,
-    fullName: data.fullName,
-    refCode,
-    ticketType: data.ticketType || 'General Admission',
-    paymentOption: paymentPlan,
-    clientPriceInPence: data.clientPriceInPence,
-    pendingId: pending._id.toString(),
-    frontendUrl: data.frontendUrl,
-  });
+  let sessionResult: stripeService.CheckoutSessionResult | null = null;
+  try {
+    sessionResult = await stripeService.createAttendeeCheckoutSession({
+      email: data.email,
+      fullName: data.fullName,
+      refCode,
+      ticketType: data.ticketType || 'General Admission',
+      paymentOption: paymentPlan,
+      clientPriceInPence: data.clientPriceInPence,
+      pendingId: pending._id.toString(),
+      frontendUrl: data.frontendUrl,
+    });
+  } catch (err) {
+    await PendingRegistration.deleteOne({ _id: pending._id }).catch(() => {});
+    throw err;
+  }
 
   if (sessionResult) {
     pending.sessionId = sessionResult.sessionId;

@@ -330,6 +330,15 @@ async function runTests() {
   }
   console.log('✓ Vendor split payment schemas and balance handlers verified.');
 
+  // Test 11: Env Sanitization Guard (prevents ERR_INVALID_CHAR on Render)
+  console.log('Testing Env Sanitization Guard...');
+  const envConfig = require('../config/env').default;
+  const origStripeKey = process.env.STRIPE_SECRET_KEY;
+  process.env.STRIPE_SECRET_KEY = ' "sk_test_dirty_key\r\n" ';
+  assert.strictEqual(envConfig.stripeSecretKey, 'sk_test_dirty_key');
+  process.env.STRIPE_SECRET_KEY = origStripeKey;
+  console.log('✓ Env sanitization strips whitespace, newlines, and accidental quotes.');
+
   console.log('--- ALL STRIPE INTEGRATION TESTS PASSED ---');
 }
 

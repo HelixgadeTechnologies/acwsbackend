@@ -1,6 +1,7 @@
 import Stripe from 'stripe';
 import env from '../config/env';
 import ApiError from '../utils/ApiError';
+import logger from '../utils/logger';
 import {
   AttendeePaymentOption,
   AttendeePaymentPlan,
@@ -24,10 +25,68 @@ let lastApiKey = '';
 export const getStripe = (): Stripe => {
   const key = env.stripeSecretKey || 'sk_test_placeholder';
   if (!stripeInstance || lastApiKey !== key) {
-    stripeInstance = new Stripe(key);
+    if (/[\s\r\n"']/.test(key)) {
+      logger.warn('[Stripe Config] Detected unexpected whitespace or quote characters in STRIPE_SECRET_KEY.');
+    }
+    stripeInstance = new Stripe(key, {
+      httpClient:
+        typeof globalThis.fetch === 'function' ? Stripe.createFetchHttpClient() : undefined,
+      timeout: 20000,
+      maxNetworkRetries: process.env.NODE_ENV === 'test' ? 0 : 2,
+    });
     lastApiKey = key;
   }
   return stripeInstance;
+};
+
+/**
+ * Executes a Stripe SDK call and logs exact underlying transport/auth details on failure.
+ */
+const executeStripeCall = async <T>(
+  operation: string,
+  fn: () => Promise<T>
+): Promise<T> => {
+  try {
+    return await fn();
+  } catch (err: any) {
+    const detailCode = err?.detail?.code || err?.detail?.cause?.code;
+    const detailMsg = err?.detail?.message || err?.detail?.cause?.message;
+
+    logger.error(
+      `[Stripe] ${operation} failed: ${err?.message || 'Unknown error'} | type=${err?.type || 'unknown'} code=${err?.code || 'none'} detailCode=${detailCode || 'none'} detail=${detailMsg || 'none'}`
+    );
+
+    if (detailCode === 'ERR_INVALID_CHAR') {
+      const apiErr = new ApiError(
+        500,
+        'Stripe API key contains invalid characters (check STRIPE_SECRET_KEY in environment variables).'
+      );
+      (apiErr as any).type = err?.type;
+      (apiErr as any).detail = err?.detail;
+      throw apiErr;
+    }
+
+    if (err?.type === 'StripeConnectionError') {
+      const apiErr = new ApiError(
+        502,
+        'Unable to reach Stripe payment gateway right now. Please try again in a moment.'
+      );
+      (apiErr as any).type = err.type;
+      (apiErr as any).detail = err.detail;
+      throw apiErr;
+    }
+
+    if (err?.type === 'StripeAuthenticationError') {
+      const apiErr = new ApiError(
+        500,
+        'Stripe authentication failed — please verify STRIPE_SECRET_KEY is valid.'
+      );
+      (apiErr as any).type = err.type;
+      throw apiErr;
+    }
+
+    throw err;
+  }
 };
 
 export const stripe = new Proxy({} as Stripe, {
@@ -164,34 +223,36 @@ export const createAttendeeCheckoutSession = async (
       ? `70% ticket deposit for ${attendee.fullName} (Ref: ${attendee.refCode}). Remaining 30% balance (£${split.balanceInPounds}) due by ${split.balanceDueDate}.`
       : `Admission ticket for ${attendee.fullName} (Ref: ${attendee.refCode})`;
 
-  const session = await stripe.checkout.sessions.create({
-    mode: 'payment',
-    customer_email: attendee.email,
-    client_reference_id: clientId,
-    line_items: [
-      {
-        price_data: {
-          currency: env.stripeCurrency,
-          unit_amount: unitAmountInPence,
-          product_data: {
-            name: productName,
-            description: productDescription,
+  const session = await executeStripeCall('createAttendeeCheckoutSession', () =>
+    stripe.checkout.sessions.create({
+      mode: 'payment',
+      customer_email: attendee.email,
+      client_reference_id: clientId,
+      line_items: [
+        {
+          price_data: {
+            currency: env.stripeCurrency,
+            unit_amount: unitAmountInPence,
+            product_data: {
+              name: productName,
+              description: productDescription,
+            },
           },
+          quantity: 1,
         },
-        quantity: 1,
+      ],
+      metadata: {
+        type: 'attendee',
+        paymentStage: paymentPlan,
+        attendeeId: clientId,
+        refCode: attendee.refCode,
+        ticketType: attendee.ticketType,
+        totalTicketInPence: String(split.totalInPence),
       },
-    ],
-    metadata: {
-      type: 'attendee',
-      paymentStage: paymentPlan,
-      attendeeId: clientId,
-      refCode: attendee.refCode,
-      ticketType: attendee.ticketType,
-      totalTicketInPence: String(split.totalInPence),
-    },
-    success_url: successUrl,
-    cancel_url: cancelUrl,
-  });
+      success_url: successUrl,
+      cancel_url: cancelUrl,
+    })
+  );
 
   return {
     sessionId: session.id,
@@ -238,33 +299,35 @@ export const createAttendeeBalanceCheckoutSession = async (
   }
 
   const attendeeId = attendee._id?.toString() || attendee.refCode;
-  const session = await stripe.checkout.sessions.create({
-    mode: 'payment',
-    customer_email: attendee.email,
-    client_reference_id: attendeeId,
-    line_items: [
-      {
-        price_data: {
-          currency: env.stripeCurrency,
-          unit_amount: unitAmountInPence,
-          product_data: {
-            name: `ACWS 2027 - ${split.ticketLabel} (30% Remaining Balance)`,
-            description: `Final 30% balance settlement for ${attendee.fullName} (Ref: ${attendee.refCode})`,
+  const session = await executeStripeCall('createAttendeeBalanceCheckoutSession', () =>
+    stripe.checkout.sessions.create({
+      mode: 'payment',
+      customer_email: attendee.email,
+      client_reference_id: attendeeId,
+      line_items: [
+        {
+          price_data: {
+            currency: env.stripeCurrency,
+            unit_amount: unitAmountInPence,
+            product_data: {
+              name: `ACWS 2027 - ${split.ticketLabel} (30% Remaining Balance)`,
+              description: `Final 30% balance settlement for ${attendee.fullName} (Ref: ${attendee.refCode})`,
+            },
           },
+          quantity: 1,
         },
-        quantity: 1,
+      ],
+      metadata: {
+        type: 'attendee_balance',
+        paymentStage: 'balance_30',
+        attendeeId,
+        refCode: attendee.refCode,
+        ticketType: attendee.ticketType,
       },
-    ],
-    metadata: {
-      type: 'attendee_balance',
-      paymentStage: 'balance_30',
-      attendeeId,
-      refCode: attendee.refCode,
-      ticketType: attendee.ticketType,
-    },
-    success_url: successUrl,
-    cancel_url: cancelUrl,
-  });
+      success_url: successUrl,
+      cancel_url: cancelUrl,
+    })
+  );
 
   return {
     sessionId: session.id,
@@ -330,34 +393,36 @@ export const createVendorCheckoutSession = async (
       ? `70% booking deposit for ${vendor.businessName} (Ref: ${vendor.refCode}). Remaining 30% balance (£${split.balanceInPounds}) due by ${split.balanceDueDate}.`
       : `Exhibition Stand Registration for ${vendor.businessName} (Ref: ${vendor.refCode})`;
 
-  const session = await stripe.checkout.sessions.create({
-    mode: 'payment',
-    customer_email: vendor.email,
-    client_reference_id: clientId,
-    line_items: [
-      {
-        price_data: {
-          currency: env.stripeCurrency,
-          unit_amount: unitAmountInPence,
-          product_data: {
-            name: productName,
-            description: productDescription,
+  const session = await executeStripeCall('createVendorCheckoutSession', () =>
+    stripe.checkout.sessions.create({
+      mode: 'payment',
+      customer_email: vendor.email,
+      client_reference_id: clientId,
+      line_items: [
+        {
+          price_data: {
+            currency: env.stripeCurrency,
+            unit_amount: unitAmountInPence,
+            product_data: {
+              name: productName,
+              description: productDescription,
+            },
           },
+          quantity: 1,
         },
-        quantity: 1,
+      ],
+      metadata: {
+        type: 'vendor',
+        paymentStage: paymentPlan,
+        vendorId: clientId,
+        refCode: vendor.refCode,
+        paymentTier: split.tier,
+        totalPackageInPence: String(split.totalInPence),
       },
-    ],
-    metadata: {
-      type: 'vendor',
-      paymentStage: paymentPlan,
-      vendorId: clientId,
-      refCode: vendor.refCode,
-      paymentTier: split.tier,
-      totalPackageInPence: String(split.totalInPence),
-    },
-    success_url: successUrl,
-    cancel_url: cancelUrl,
-  });
+      success_url: successUrl,
+      cancel_url: cancelUrl,
+    })
+  );
 
   return {
     sessionId: session.id,
@@ -404,33 +469,35 @@ export const createVendorBalanceCheckoutSession = async (
   }
 
   const vendorId = vendor._id?.toString() || vendor.refCode;
-  const session = await stripe.checkout.sessions.create({
-    mode: 'payment',
-    customer_email: vendor.email,
-    client_reference_id: vendorId,
-    line_items: [
-      {
-        price_data: {
-          currency: env.stripeCurrency,
-          unit_amount: unitAmountInPence,
-          product_data: {
-            name: `ACWS 2027 - ${split.tierLabel} (30% Remaining Balance)`,
-            description: `Final 30% balance settlement for ${vendor.businessName} (Ref: ${vendor.refCode})`,
+  const session = await executeStripeCall('createVendorBalanceCheckoutSession', () =>
+    stripe.checkout.sessions.create({
+      mode: 'payment',
+      customer_email: vendor.email,
+      client_reference_id: vendorId,
+      line_items: [
+        {
+          price_data: {
+            currency: env.stripeCurrency,
+            unit_amount: unitAmountInPence,
+            product_data: {
+              name: `ACWS 2027 - ${split.tierLabel} (30% Remaining Balance)`,
+              description: `Final 30% balance settlement for ${vendor.businessName} (Ref: ${vendor.refCode})`,
+            },
           },
+          quantity: 1,
         },
-        quantity: 1,
+      ],
+      metadata: {
+        type: 'vendor_balance',
+        paymentStage: 'balance_30',
+        vendorId,
+        refCode: vendor.refCode,
+        paymentTier: split.tier,
       },
-    ],
-    metadata: {
-      type: 'vendor_balance',
-      paymentStage: 'balance_30',
-      vendorId,
-      refCode: vendor.refCode,
-      paymentTier: split.tier,
-    },
-    success_url: successUrl,
-    cancel_url: cancelUrl,
-  });
+      success_url: successUrl,
+      cancel_url: cancelUrl,
+    })
+  );
 
   return {
     sessionId: session.id,
@@ -469,5 +536,7 @@ export const retrieveCheckoutSession = async (
   if (sessionId.startsWith('mock_session_')) {
     return null;
   }
-  return stripe.checkout.sessions.retrieve(sessionId);
+  return executeStripeCall('retrieveCheckoutSession', () =>
+    stripe.checkout.sessions.retrieve(sessionId)
+  );
 };

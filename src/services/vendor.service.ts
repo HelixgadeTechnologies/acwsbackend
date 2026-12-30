@@ -127,16 +127,22 @@ export const registerVendor = async (
     expiresAt,
   });
 
-  const sessionResult = await stripeService.createVendorCheckoutSession({
-    email: data.email,
-    businessName: data.businessName,
-    refCode,
-    paymentTier: split.tier,
-    paymentOption: paymentPlan,
-    clientPriceInPence: data.clientPriceInPence,
-    pendingId: pending._id.toString(),
-    frontendUrl: data.frontendUrl,
-  });
+  let sessionResult: stripeService.CheckoutSessionResult | null = null;
+  try {
+    sessionResult = await stripeService.createVendorCheckoutSession({
+      email: data.email,
+      businessName: data.businessName,
+      refCode,
+      paymentTier: split.tier,
+      paymentOption: paymentPlan,
+      clientPriceInPence: data.clientPriceInPence,
+      pendingId: pending._id.toString(),
+      frontendUrl: data.frontendUrl,
+    });
+  } catch (err) {
+    await PendingRegistration.deleteOne({ _id: pending._id }).catch(() => {});
+    throw err;
+  }
 
   if (sessionResult) {
     pending.sessionId = sessionResult.sessionId;

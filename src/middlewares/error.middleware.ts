@@ -46,7 +46,16 @@ const errorMiddleware = (
   }
 
   if (error.statusCode >= 500) {
-    logger.error(`[${req.method}] ${req.path} — ${err.message}`, { stack: err.stack });
+    const anyErr = err as any;
+    const detailCode = anyErr?.detail?.code || anyErr?.detail?.cause?.code;
+    const detailMsg = anyErr?.detail?.message || anyErr?.detail?.cause?.message;
+    const detailSuffix =
+      anyErr?.type || detailCode || detailMsg
+        ? ` [type=${anyErr?.type || 'unknown'}, detailCode=${detailCode || 'none'}, detail=${detailMsg || 'none'}]`
+        : '';
+    logger.error(`[${req.method}] ${req.path} — ${err.message}${detailSuffix}`, {
+      stack: err.stack,
+    });
   } else {
     logger.warn(`[${req.method}] ${req.path} — ${error.message}`);
   }

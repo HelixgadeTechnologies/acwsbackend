@@ -2,6 +2,13 @@ import dotenv from 'dotenv';
 
 dotenv.config({ override: true });
 
+const cleanEnvValue = (value?: string): string =>
+  (value || '')
+    .replace(/[\r\n]+/g, '')
+    .trim()
+    .replace(/^['"]|['"]$/g, '')
+    .trim();
+
 const REQUIRED: string[] = [
   'PORT',
   'NODE_ENV',
@@ -48,21 +55,22 @@ const env: EnvConfig = {
     .map((o) => o.trim())
     .filter(Boolean),
   publicProfileBaseUrl:
-    process.env.PUBLIC_PROFILE_BASE_URL || 'http://localhost:5000/api/v1/vendors/public',
+    cleanEnvValue(process.env.PUBLIC_PROFILE_BASE_URL) ||
+    'http://localhost:5000/api/v1/vendors/public',
   get stripeSecretKey(): string {
-    return process.env.STRIPE_SECRET_KEY || '';
+    return cleanEnvValue(process.env.STRIPE_SECRET_KEY);
   },
   get stripePublishableKey(): string {
-    return process.env.STRIPE_PUBLISHABLE_KEY || '';
+    return cleanEnvValue(process.env.STRIPE_PUBLISHABLE_KEY);
   },
   get stripeWebhookSecret(): string {
-    return process.env.STRIPE_WEBHOOK_SECRET || '';
+    return cleanEnvValue(process.env.STRIPE_WEBHOOK_SECRET);
   },
   get stripeCurrency(): string {
-    return (process.env.STRIPE_CURRENCY || 'gbp').toLowerCase();
+    return (cleanEnvValue(process.env.STRIPE_CURRENCY) || 'gbp').toLowerCase();
   },
   get frontendUrl(): string {
-    return (process.env.FRONTEND_URL || 'http://acwsevents.com').replace(/\/$/, '');
+    return (cleanEnvValue(process.env.FRONTEND_URL) || 'http://acwsevents.com').replace(/\/$/, '');
   },
 };
 
